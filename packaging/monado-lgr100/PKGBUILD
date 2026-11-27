@@ -6,7 +6,7 @@
 pkgname=monado-lgr100
 _pkgname=monado
 pkgver=25.1.0
-pkgrel=8
+pkgrel=9
 pkgdesc='An open source OpenXR runtime (with LG R100 fixes)'
 arch=('x86_64')
 url='https://monado.dev/'
@@ -58,19 +58,21 @@ _patches=('0001-d-ohmd-compute-LGR100-FOV-for-the-rotated-per-eye-vi.patch'
           '0006-c-main-end-the-Wayland-lease-before-releasing-the-le.patch'
           '0007-c-main-re-lease-at-once-when-a-recovered-display-rep.patch'
           '0008-c-main-linear-swapchain-images-for-clients-on-anothe.patch'
-          '0009-c-client-copy-layers-of-cross-GPU-array-swapchains.patch')
+          '0009-c-client-copy-layers-of-cross-GPU-array-swapchains.patch'
+          '0010-d-ohmd-recenter-the-LGR100-s-heading-with-the-key-on.patch')
 source=("https://gitlab.freedesktop.org/monado/monado/-/archive/v${pkgver}/${_pkgname}-v${pkgver}.tar.bz2"
         "${_patches[@]}")
 sha256sums=('40291e8fa779f083658e7d813ef61c0c845d4f419cea73593d62b359cd781faa'
-            '882c12e1a788b007b9159fca4bfacba50c4757e9761d6ff2fdc2ddc2ba174b7d'
-            '8564b611094a198b3c21d1d2e4d69b09cf2ccdf2b1da26dd65f8f6b835ab0a5f'
-            '91df4de32cdb90a0cc78c5d49ae0196c96c9c8d2edd9d5c121b95ce14b874f75'
-            '379c989af154c1b256eec0c894d8bcd853908810a734aba0a387fabe03d0df1c'
-            '83dc657e1f442cc2f666f53e607d3e92c8b47b7a10fe5302c1e6b000f7ba75b4'
-            'bd3e8f952b0e0b2cbb49df31f1d4c74492da499286154d79908a65c6ba2d84d2'
-            '1c23d7d53159ca31e3122407ce2fc204ab1c201d9cce32ae453bc7738727d28a'
-            'f7816a1c655e5bb8b6d5de04f9bc9893120af8f800364abcf5b0dc9f1cc434e3'
-            '9c4877197bb2c43654b103947cea7b837906ef6ff322ca4e968b3be3de4020fb')
+            'ef4262825a2b7aa07553e269cfd58f619503001d7af009edfe1e886a2812b838'
+            '1057dd111d843feb61807b1b4cf5bca70a596464eb9704560c6ac2e7e52f9aef'
+            'ec34e0489150cc2e7a699f09ead7b6006ff7816340687b7ea0aa656e2fd4d7dc'
+            'aeb9c3b81bc3aaea59e70d34b6eb778d5b67bc32d9353727961bdafe290d31f8'
+            '45f4578efe7d64a448b1a8835aedd147bbf764e6e7968dcc467f5a38aa2c1bfb'
+            '43761ecb9ae3068fa084db4d935d246b3d50ecfb8b9d5c33d3e776a0d21965a6'
+            'd4a1e2d167f8a7ebb9c62f4599b16ee44fa015db39e4e673a2c5a528faacc2a8'
+            '902b944fb4e5494ac474f798085d047e77f6cd9122b3109549aa50f3e6cd862f'
+            '1cc8f11f830fd8403882b87b9edb043370a43489297424f00d24bb41eb91c9e0'
+            '83c5d569cb2ebbb49ddc832d8cce7c466aa27d0a8ed33f42ba3711b6ca8c6fd3')
 
 prepare() {
     cd "${_pkgname}-v${pkgver}"

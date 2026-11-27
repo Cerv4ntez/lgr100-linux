@@ -1,8 +1,8 @@
 From 90010e2e7d82120f9baaaef27675d440f9d7656c Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 09:49:45 +0100
-Subject: [PATCH 6/9] c/main: end the Wayland lease before releasing the leased
- display
+Subject: [PATCH 06/10] c/main: end the Wayland lease before releasing the
+ leased display
 
 vkReleaseDisplayEXT closes the leased fd, which ends the lease in the
 kernel. Destroying the wp_drm_lease_v1 afterwards makes the compositor's
@@ -16,7 +16,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 35 insertions(+), 15 deletions(-)
 
 diff --git a/src/xrt/compositor/main/comp_window_direct_wayland.c b/src/xrt/compositor/main/comp_window_direct_wayland.c
-index d6de146..e9343e3 100644
+index d6de14667..e9343e3f8 100644
 --- a/src/xrt/compositor/main/comp_window_direct_wayland.c
 +++ b/src/xrt/compositor/main/comp_window_direct_wayland.c
 @@ -164,6 +164,11 @@ comp_window_direct_wayland_destroy(struct comp_target *w)

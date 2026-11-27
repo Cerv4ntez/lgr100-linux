@@ -1,8 +1,8 @@
 From 2df074f808edff03101687504b06d8d01e154697 Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 09:54:15 +0100
-Subject: [PATCH 7/9] c/main: re-lease at once when a recovered display reports
- no modes
+Subject: [PATCH 07/10] c/main: re-lease at once when a recovered display
+ reports no modes
 
 The first lease after the display comes back can be stale and report no
 modes; retrying the mode query on it for a second only delays recovery.
@@ -17,7 +17,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 40 insertions(+), 6 deletions(-)
 
 diff --git a/src/xrt/compositor/main/comp_window_direct.c b/src/xrt/compositor/main/comp_window_direct.c
-index f8b7359..b70b9fd 100644
+index f8b7359da..b70b9fd61 100644
 --- a/src/xrt/compositor/main/comp_window_direct.c
 +++ b/src/xrt/compositor/main/comp_window_direct.c
 @@ -78,6 +78,7 @@ print_modes(struct comp_target *ct, VkDisplayModePropertiesKHR *mode_properties,
@@ -75,7 +75,7 @@ index f8b7359..b70b9fd 100644
  	    &mode_height);                                        //
  
 diff --git a/src/xrt/compositor/main/comp_window_direct.h b/src/xrt/compositor/main/comp_window_direct.h
-index 97a74fc..2c0c558 100644
+index 97a74fcfa..2c0c5583e 100644
 --- a/src/xrt/compositor/main/comp_window_direct.h
 +++ b/src/xrt/compositor/main/comp_window_direct.h
 @@ -23,6 +23,17 @@ comp_window_direct_create_surface(struct comp_target_swapchain *cts,
@@ -97,7 +97,7 @@ index 97a74fc..2c0c558 100644
  
  int
 diff --git a/src/xrt/compositor/main/comp_window_direct_wayland.c b/src/xrt/compositor/main/comp_window_direct_wayland.c
-index e9343e3..d5c2fca 100644
+index e9343e3f8..d5c2fca38 100644
 --- a/src/xrt/compositor/main/comp_window_direct_wayland.c
 +++ b/src/xrt/compositor/main/comp_window_direct_wayland.c
 @@ -227,7 +227,8 @@ static VkResult

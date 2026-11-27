@@ -1,8 +1,8 @@
 From 1c418e9e7cf2fa8c5a89e378bd0b9fd293bfb686 Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 09:46:28 +0100
-Subject: [PATCH 5/9] c/main: don't crash when a direct mode display reports no
- modes
+Subject: [PATCH 05/10] c/main: don't crash when a direct mode display reports
+ no modes
 
 Retry the mode query for up to a second (a display that was just leased
 can report no modes while its EDID is re-read) and fail cleanly instead
@@ -14,7 +14,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 34 insertions(+), 9 deletions(-)
 
 diff --git a/src/xrt/compositor/main/comp_window_direct.c b/src/xrt/compositor/main/comp_window_direct.c
-index ca14fe0..f8b7359 100644
+index ca14fe030..f8b7359da 100644
 --- a/src/xrt/compositor/main/comp_window_direct.c
 +++ b/src/xrt/compositor/main/comp_window_direct.c
 @@ -12,6 +12,8 @@

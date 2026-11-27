@@ -1,7 +1,7 @@
 From 7b1a92d9ecd38d47ea1ebdc1126c324e4ba7d228 Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 08:45:41 +0100
-Subject: [PATCH 3/9] c/main: recover a lost Wayland direct mode display
+Subject: [PATCH 03/10] c/main: recover a lost Wayland direct mode display
 
 Some HMDs (the LG R100) briefly drop hotplug while resetting their display
 bridge and then give up unless video arrives again within a few seconds.
@@ -33,7 +33,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 415 insertions(+), 31 deletions(-)
 
 diff --git a/src/xrt/compositor/main/comp_target_swapchain.c b/src/xrt/compositor/main/comp_target_swapchain.c
-index f393e63..3f06879 100644
+index f393e6369..3f0687956 100644
 --- a/src/xrt/compositor/main/comp_target_swapchain.c
 +++ b/src/xrt/compositor/main/comp_target_swapchain.c
 @@ -1088,6 +1088,32 @@ comp_target_swapchain_override_extents(struct comp_target_swapchain *cts, VkExte
@@ -70,7 +70,7 @@ index f393e63..3f06879 100644
  comp_target_swapchain_cleanup(struct comp_target_swapchain *cts)
  {
 diff --git a/src/xrt/compositor/main/comp_target_swapchain.h b/src/xrt/compositor/main/comp_target_swapchain.h
-index 24ddb40..8f0493c 100644
+index 24ddb400e..8f0493c6f 100644
 --- a/src/xrt/compositor/main/comp_target_swapchain.h
 +++ b/src/xrt/compositor/main/comp_target_swapchain.h
 @@ -167,6 +167,19 @@ comp_target_swapchain_override_extents(struct comp_target_swapchain *cts, VkExte
@@ -94,7 +94,7 @@ index 24ddb40..8f0493c 100644
  #ifdef __cplusplus
  }
 diff --git a/src/xrt/compositor/main/comp_window_direct_wayland.c b/src/xrt/compositor/main/comp_window_direct_wayland.c
-index b91f877..d6de146 100644
+index b91f877e2..d6de14667 100644
 --- a/src/xrt/compositor/main/comp_window_direct_wayland.c
 +++ b/src/xrt/compositor/main/comp_window_direct_wayland.c
 @@ -23,12 +23,21 @@

@@ -1,7 +1,7 @@
 From d8ee93fe7b26632ae287a48cfa695f51822876bb Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 08:45:41 +0100
-Subject: [PATCH 2/9] d/ohmd: use LG's Cardboard lens model for the LGR100
+Subject: [PATCH 02/10] d/ohmd: use LG's Cardboard lens model for the LGR100
 
 Take the lens data from LG's own viewer profile (current_device_params in
 the LG 360 VR Manager app): screen to lens 34 mm, distortion k1 = 0.34,
@@ -15,7 +15,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 67 insertions(+)
 
 diff --git a/src/xrt/drivers/ohmd/oh_device.c b/src/xrt/drivers/ohmd/oh_device.c
-index 4af2628..fa6f487 100644
+index 4af2628e2..fa6f487b5 100644
 --- a/src/xrt/drivers/ohmd/oh_device.c
 +++ b/src/xrt/drivers/ohmd/oh_device.c
 @@ -148,6 +148,7 @@ struct oh_device

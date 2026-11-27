@@ -1,7 +1,7 @@
 From 4b2c6fae06e96b55f6d779dd53645b9a9fdab579 Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 10:23:42 +0100
-Subject: [PATCH 9/9] c/client: copy layers of cross-GPU array swapchains
+Subject: [PATCH 09/10] c/client: copy layers of cross-GPU array swapchains
 
 Linear array images are laid out differently by different drivers (RADV
 gfx12 aligns the row pitch of linear arrays to 128 bytes, gfx10.3 to 256,
@@ -30,7 +30,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  10 files changed, 368 insertions(+), 17 deletions(-)
 
 diff --git a/src/xrt/auxiliary/vk/vk_image_allocator.c b/src/xrt/auxiliary/vk/vk_image_allocator.c
-index d11c714..ffd6992 100644
+index d11c71482..ffd699249 100644
 --- a/src/xrt/auxiliary/vk/vk_image_allocator.c
 +++ b/src/xrt/auxiliary/vk/vk_image_allocator.c
 @@ -7,6 +7,7 @@
@@ -103,7 +103,7 @@ index d11c714..ffd6992 100644
  		native_images[i].handle = buf;
  	}
 diff --git a/src/xrt/auxiliary/vk/vk_image_allocator.h b/src/xrt/auxiliary/vk/vk_image_allocator.h
-index d5e09b5..aa04cef 100644
+index d5e09b530..aa04cef9b 100644
 --- a/src/xrt/auxiliary/vk/vk_image_allocator.h
 +++ b/src/xrt/auxiliary/vk/vk_image_allocator.h
 @@ -31,6 +31,8 @@ struct vk_image
@@ -116,7 +116,7 @@ index d5e09b5..aa04cef 100644
  
  struct vk_image_collection
 diff --git a/src/xrt/compositor/client/comp_vk_client.c b/src/xrt/compositor/client/comp_vk_client.c
-index cb79efa..59a7df1 100644
+index cb79efac2..59a7df13c 100644
 --- a/src/xrt/compositor/client/comp_vk_client.c
 +++ b/src/xrt/compositor/client/comp_vk_client.c
 @@ -280,6 +280,16 @@ client_vk_swapchain_destroy(struct xrt_swapchain *xsc)
@@ -462,7 +462,7 @@ index cb79efa..59a7df1 100644
  		ret = vk->vkEndCommandBuffer(sc->acquire[i]);
  		if (ret != VK_SUCCESS) {
 diff --git a/src/xrt/compositor/client/comp_vk_client.h b/src/xrt/compositor/client/comp_vk_client.h
-index 05d3982..e7b9133 100644
+index 05d398266..e7b913391 100644
 --- a/src/xrt/compositor/client/comp_vk_client.h
 +++ b/src/xrt/compositor/client/comp_vk_client.h
 @@ -49,6 +49,15 @@ struct client_vk_swapchain
@@ -482,7 +482,7 @@ index 05d3982..e7b9133 100644
  	VkCommandBuffer acquire[XRT_MAX_SWAPCHAIN_IMAGES];
  	VkCommandBuffer release[XRT_MAX_SWAPCHAIN_IMAGES];
 diff --git a/src/xrt/compositor/util/comp_scratch.c b/src/xrt/compositor/util/comp_scratch.c
-index 75809e2..9bb29e0 100644
+index 75809e22d..9bb29e0a9 100644
 --- a/src/xrt/compositor/util/comp_scratch.c
 +++ b/src/xrt/compositor/util/comp_scratch.c
 @@ -243,6 +243,8 @@ tmp_take(struct tmp *t,
@@ -495,7 +495,7 @@ index 75809e2..9bb29e0 100644
  
  		t->srgb_views[i] = VK_NULL_HANDLE;
 diff --git a/src/xrt/compositor/util/comp_swapchain.c b/src/xrt/compositor/util/comp_swapchain.c
-index 0c03749..fa1f4fe 100644
+index 0c0374957..fa1f4fe11 100644
 --- a/src/xrt/compositor/util/comp_swapchain.c
 +++ b/src/xrt/compositor/util/comp_swapchain.c
 @@ -540,6 +540,8 @@ comp_swapchain_create_init(struct comp_swapchain *sc,
@@ -508,7 +508,7 @@ index 0c03749..fa1f4fe 100644
  
  	xrt_result_t res = do_post_create_vulkan_setup(vk, info, sc);
 diff --git a/src/xrt/include/xrt/xrt_compositor.h b/src/xrt/include/xrt/xrt_compositor.h
-index db0fca1..d0d00e3 100644
+index db0fca10e..d0d00e3e9 100644
 --- a/src/xrt/include/xrt/xrt_compositor.h
 +++ b/src/xrt/include/xrt/xrt_compositor.h
 @@ -2186,6 +2186,15 @@ struct xrt_image_native
@@ -528,7 +528,7 @@ index db0fca1..d0d00e3 100644
  	 * Is the native buffer handle a DXGI handle?
  	 *
 diff --git a/src/xrt/ipc/client/ipc_client_compositor.c b/src/xrt/ipc/client/ipc_client_compositor.c
-index b84c843..bc870c6 100644
+index b84c84371..bc870c6f6 100644
 --- a/src/xrt/ipc/client/ipc_client_compositor.c
 +++ b/src/xrt/ipc/client/ipc_client_compositor.c
 @@ -280,6 +280,8 @@ swapchain_server_create(struct ipc_client_compositor *icc,
@@ -559,7 +559,7 @@ index b84c843..bc870c6 100644
  
  	*out_xsc = &ics->base.base;
 diff --git a/src/xrt/ipc/server/ipc_server_handler.c b/src/xrt/ipc/server/ipc_server_handler.c
-index 9a947b9..aba614e 100644
+index 9a947b9b5..aba614e12 100644
 --- a/src/xrt/ipc/server/ipc_server_handler.c
 +++ b/src/xrt/ipc/server/ipc_server_handler.c
 @@ -1666,6 +1666,8 @@ ipc_handle_swapchain_create(volatile struct ipc_client_state *ics,
@@ -581,7 +581,7 @@ index 9a947b9..aba614e 100644
  	*out_image_count = xsc->image_count;
  
 diff --git a/src/xrt/ipc/shared/proto/50-swapchain.json b/src/xrt/ipc/shared/proto/50-swapchain.json
-index 24d05bb..9599caa 100644
+index 24d05bbd6..9599caa5e 100644
 --- a/src/xrt/ipc/shared/proto/50-swapchain.json
 +++ b/src/xrt/ipc/shared/proto/50-swapchain.json
 @@ -19,7 +19,9 @@

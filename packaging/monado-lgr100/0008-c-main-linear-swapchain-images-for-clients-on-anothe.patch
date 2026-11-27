@@ -1,7 +1,7 @@
 From 9028eb561e75fa457942d0509b13eb87f8b64a8c Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 10:09:47 +0100
-Subject: [PATCH 8/9] c/main: linear swapchain images for clients on another
+Subject: [PATCH 08/10] c/main: linear swapchain images for clients on another
  GPU
 
 Swapchain images are allocated on the compositor's GPU with optimal
@@ -35,7 +35,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  13 files changed, 91 insertions(+), 3 deletions(-)
 
 diff --git a/src/xrt/auxiliary/ogl/ogl_helpers.c b/src/xrt/auxiliary/ogl/ogl_helpers.c
-index 16cd9d0..86438c2 100644
+index 16cd9d0ab..86438c2c0 100644
 --- a/src/xrt/auxiliary/ogl/ogl_helpers.c
 +++ b/src/xrt/auxiliary/ogl/ogl_helpers.c
 @@ -143,6 +143,12 @@ ogl_import_from_native(struct xrt_image_native *natives,
@@ -52,7 +52,7 @@ index 16cd9d0..86438c2 100644
  			glTextureStorageMem2DEXT( //
  			    results->textures[i], //
 diff --git a/src/xrt/auxiliary/vk/vk_helpers.c b/src/xrt/auxiliary/vk/vk_helpers.c
-index 9be891e..ba16204 100644
+index 9be891e19..ba1620448 100644
 --- a/src/xrt/auxiliary/vk/vk_helpers.c
 +++ b/src/xrt/auxiliary/vk/vk_helpers.c
 @@ -1166,7 +1166,8 @@ vk_create_image_from_native(struct vk_bundle *vk,
@@ -66,7 +66,7 @@ index 9be891e..ba16204 100644
  	    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
  	    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
 diff --git a/src/xrt/auxiliary/vk/vk_helpers.h b/src/xrt/auxiliary/vk/vk_helpers.h
-index b3efd6a..476a20e 100644
+index b3efd6a8b..476a20ef7 100644
 --- a/src/xrt/auxiliary/vk/vk_helpers.h
 +++ b/src/xrt/auxiliary/vk/vk_helpers.h
 @@ -237,6 +237,13 @@ struct vk_bundle
@@ -84,7 +84,7 @@ index b3efd6a..476a20e 100644
  	VkDebugReportCallbackEXT debug_report_cb;
  
 diff --git a/src/xrt/auxiliary/vk/vk_image_allocator.c b/src/xrt/auxiliary/vk/vk_image_allocator.c
-index 33bd0c4..d11c714 100644
+index 33bd0c44e..d11c71482 100644
 --- a/src/xrt/auxiliary/vk/vk_image_allocator.c
 +++ b/src/xrt/auxiliary/vk/vk_image_allocator.c
 @@ -245,6 +245,42 @@ create_image(struct vk_bundle *vk, const struct xrt_swapchain_create_info *info,
@@ -156,7 +156,7 @@ index 33bd0c4..d11c714 100644
  		native_images[i].handle = buf;
  	}
 diff --git a/src/xrt/auxiliary/vk/vk_image_allocator.h b/src/xrt/auxiliary/vk/vk_image_allocator.h
-index 9beac50..d5e09b5 100644
+index 9beac50da..d5e09b530 100644
 --- a/src/xrt/auxiliary/vk/vk_image_allocator.h
 +++ b/src/xrt/auxiliary/vk/vk_image_allocator.h
 @@ -30,6 +30,7 @@ struct vk_image
@@ -168,7 +168,7 @@ index 9beac50..d5e09b5 100644
  
  struct vk_image_collection
 diff --git a/src/xrt/compositor/client/comp_gl_memobj_swapchain.c b/src/xrt/compositor/client/comp_gl_memobj_swapchain.c
-index fb278f9..17fb2a1 100644
+index fb278f9ae..17fb2a146 100644
 --- a/src/xrt/compositor/client/comp_gl_memobj_swapchain.c
 +++ b/src/xrt/compositor/client/comp_gl_memobj_swapchain.c
 @@ -135,6 +135,11 @@ client_gl_memobj_swapchain_create(struct xrt_compositor *xc,
@@ -184,7 +184,7 @@ index fb278f9..17fb2a1 100644
  			glTexStorageMem2DEXT(tex_target, info->mip_count, (GLuint)info->format, info->width,
  			                     info->height, sc->memory[i], 0);
 diff --git a/src/xrt/compositor/main/comp_compositor.c b/src/xrt/compositor/main/comp_compositor.c
-index 41dfe48..056340b 100644
+index 41dfe48bc..056340b82 100644
 --- a/src/xrt/compositor/main/comp_compositor.c
 +++ b/src/xrt/compositor/main/comp_compositor.c
 @@ -93,6 +93,7 @@
@@ -215,7 +215,7 @@ index 41dfe48..056340b 100644
  	xrt_result_t xret = comp_swapchain_shared_init(&c->base.cscs, vk);
  	if (xret != XRT_SUCCESS) {
 diff --git a/src/xrt/compositor/util/comp_scratch.c b/src/xrt/compositor/util/comp_scratch.c
-index 716be02..75809e2 100644
+index 716be02f6..75809e22d 100644
 --- a/src/xrt/compositor/util/comp_scratch.c
 +++ b/src/xrt/compositor/util/comp_scratch.c
 @@ -242,6 +242,7 @@ tmp_take(struct tmp *t,
@@ -227,7 +227,7 @@ index 716be02..75809e2 100644
  
  		t->srgb_views[i] = VK_NULL_HANDLE;
 diff --git a/src/xrt/compositor/util/comp_swapchain.c b/src/xrt/compositor/util/comp_swapchain.c
-index dea3beb..0c03749 100644
+index dea3bebe1..0c0374957 100644
 --- a/src/xrt/compositor/util/comp_swapchain.c
 +++ b/src/xrt/compositor/util/comp_swapchain.c
 @@ -539,6 +539,7 @@ comp_swapchain_create_init(struct comp_swapchain *sc,
@@ -239,7 +239,7 @@ index dea3beb..0c03749 100644
  
  	xrt_result_t res = do_post_create_vulkan_setup(vk, info, sc);
 diff --git a/src/xrt/include/xrt/xrt_compositor.h b/src/xrt/include/xrt/xrt_compositor.h
-index 1ae33e2..db0fca1 100644
+index 1ae33e286..db0fca10e 100644
 --- a/src/xrt/include/xrt/xrt_compositor.h
 +++ b/src/xrt/include/xrt/xrt_compositor.h
 @@ -2178,6 +2178,14 @@ struct xrt_image_native
@@ -258,7 +258,7 @@ index 1ae33e2..db0fca1 100644
  	 * Is the native buffer handle a DXGI handle?
  	 *
 diff --git a/src/xrt/ipc/client/ipc_client_compositor.c b/src/xrt/ipc/client/ipc_client_compositor.c
-index 7e299c6..b84c843 100644
+index 7e299c657..b84c84371 100644
 --- a/src/xrt/ipc/client/ipc_client_compositor.c
 +++ b/src/xrt/ipc/client/ipc_client_compositor.c
 @@ -279,6 +279,7 @@ swapchain_server_create(struct ipc_client_compositor *icc,
@@ -286,7 +286,7 @@ index 7e299c6..b84c843 100644
  
  	*out_xsc = &ics->base.base;
 diff --git a/src/xrt/ipc/server/ipc_server_handler.c b/src/xrt/ipc/server/ipc_server_handler.c
-index 3160896..9a947b9 100644
+index 31608969a..9a947b9b5 100644
 --- a/src/xrt/ipc/server/ipc_server_handler.c
 +++ b/src/xrt/ipc/server/ipc_server_handler.c
 @@ -1665,6 +1665,7 @@ ipc_handle_swapchain_create(volatile struct ipc_client_state *ics,
@@ -312,7 +312,7 @@ index 3160896..9a947b9 100644
  	*out_image_count = xsc->image_count;
  
 diff --git a/src/xrt/ipc/shared/proto/50-swapchain.json b/src/xrt/ipc/shared/proto/50-swapchain.json
-index 429e81c..24d05bb 100644
+index 429e81c5f..24d05bbd6 100644
 --- a/src/xrt/ipc/shared/proto/50-swapchain.json
 +++ b/src/xrt/ipc/shared/proto/50-swapchain.json
 @@ -18,7 +18,8 @@
