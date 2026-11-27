@@ -1,0 +1,30 @@
+#!/bin/sh
+# Mark the LG 360 VR (R100) display as non-desktop by overriding its EDID with
+# a copy that carries a Microsoft HMD data block (kernel sets non_desktop for
+# it). Only touches a connector whose current EDID is byte-identical to the
+# headset's original EDID, so other monitors are never affected.
+# Run by udev on DRM hotplug events; safe to run by hand as root.
+
+ORIG=/usr/share/lgr100-nondesktop/lgr100-original.bin
+OVERRIDE=/usr/share/lgr100-nondesktop/lgr100-nondesktop.bin
+DEBUGFS=/sys/kernel/debug/dri
+
+[ -d "$DEBUGFS" ] || mount -t debugfs none /sys/kernel/debug 2>/dev/null
+
+for c in /sys/class/drm/card*-*; do
+	[ "$(cat "$c/status" 2>/dev/null)" = connected ] || continue
+	# sysfs reports size 0 for edid, so feed it through a pipe: cmp -s on the
+	# file itself would short-circuit on the size mismatch.
+	cat "$c/edid" 2>/dev/null | cmp -s - "$ORIG" || continue
+
+	conn=${c#*/card*-}
+	for d in "$DEBUGFS"/*/"$conn"; do
+		[ -e "$d/edid_override" ] || continue
+		logger -t lgr100-nondesktop "overriding EDID on $conn ($d)"
+		cat "$OVERRIDE" > "$d/edid_override" || continue
+		# amdgpu: re-probe so the override takes effect now
+		[ -e "$d/trigger_hotplug" ] && echo 1 > "$d/trigger_hotplug"
+		break
+	done
+done
+exit 0

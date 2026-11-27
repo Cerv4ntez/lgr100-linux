@@ -1,0 +1,42 @@
+# Display handling for the LG 360 VR (R100): mark its display as non-desktop
+# so desktop compositors leave it alone and Monado can lease it, keep video
+# going to it while Monado isn't running, and restart Monado on replug.
+
+pkgname=lgr100-nondesktop
+pkgver=1
+pkgrel=9
+pkgdesc='Display handling for the LG 360 VR (R100): non-desktop EDID, keepalive, Monado integration'
+arch=('x86_64')
+license=('BSL-1.0')
+depends=('util-linux' 'diffutils' 'coreutils' 'systemd' 'systemd-libs' 'libdrm' 'wayland')
+makedepends=('gcc' 'make' 'wayland-protocols')
+optdepends=('monado-lgr100: OpenXR runtime with LG R100 support')
+backup=('etc/lgr100/lgr100.conf' 'etc/lgr100/monado.env')
+source=('lgr100-nondesktop' '71-lgr100-nondesktop.rules' 'lgr100-dp' '72-lgr100-dp.rules'
+        'lgr100-original.bin' 'lgr100-nondesktop.bin' 'mkedid.py'
+        'lgr100-keepalive.c' 'Makefile' 'lgr100-keepalive.service' 'lgr100-replug.service'
+        '73-lgr100-replug.rules' 'monado.service.d-lgr100.conf' 'lgr100.conf' 'monado.env' 'README')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP'
+            'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+build() {
+    make -B lgr100-keepalive
+}
+
+package() {
+    install -Dm755 lgr100-nondesktop "$pkgdir/usr/lib/lgr100-nondesktop/lgr100-nondesktop"
+    install -Dm755 lgr100-dp "$pkgdir/usr/lib/lgr100-nondesktop/lgr100-dp"
+    install -Dm755 lgr100-keepalive "$pkgdir/usr/lib/lgr100-nondesktop/lgr100-keepalive"
+    install -Dm644 71-lgr100-nondesktop.rules "$pkgdir/usr/lib/udev/rules.d/71-lgr100-nondesktop.rules"
+    install -Dm644 72-lgr100-dp.rules "$pkgdir/usr/lib/udev/rules.d/72-lgr100-dp.rules"
+    install -Dm644 73-lgr100-replug.rules "$pkgdir/usr/lib/udev/rules.d/73-lgr100-replug.rules"
+    install -Dm644 lgr100-keepalive.service "$pkgdir/usr/lib/systemd/user/lgr100-keepalive.service"
+    install -Dm644 lgr100-replug.service "$pkgdir/usr/lib/systemd/user/lgr100-replug.service"
+    install -Dm644 monado.service.d-lgr100.conf "$pkgdir/usr/lib/systemd/user/monado.service.d/lgr100.conf"
+    install -Dm644 lgr100.conf "$pkgdir/etc/lgr100/lgr100.conf"
+    install -Dm644 monado.env "$pkgdir/etc/lgr100/monado.env"
+    install -Dm644 lgr100-original.bin "$pkgdir/usr/share/lgr100-nondesktop/lgr100-original.bin"
+    install -Dm644 lgr100-nondesktop.bin "$pkgdir/usr/share/lgr100-nondesktop/lgr100-nondesktop.bin"
+    install -Dm644 mkedid.py "$pkgdir/usr/share/lgr100-nondesktop/mkedid.py"
+    install -Dm644 README "$pkgdir/usr/share/doc/lgr100-nondesktop/README"
+}

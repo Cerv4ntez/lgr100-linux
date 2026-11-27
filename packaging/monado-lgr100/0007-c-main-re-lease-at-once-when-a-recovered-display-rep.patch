@@ -1,0 +1,153 @@
+From 2df074f808edff03101687504b06d8d01e154697 Mon Sep 17 00:00:00 2001
+From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 09:54:15 +0100
+Subject: [PATCH 7/9] c/main: re-lease at once when a recovered display reports
+ no modes
+
+The first lease after the display comes back can be stale and report no
+modes; retrying the mode query on it for a second only delays recovery.
+Query once while recovering and drop the lease right away, keep the
+retries for the initial setup.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/xrt/compositor/main/comp_window_direct.c  | 19 +++++++++++++++++--
+ src/xrt/compositor/main/comp_window_direct.h  | 11 +++++++++++
+ .../main/comp_window_direct_wayland.c         | 16 ++++++++++++----
+ 3 files changed, 40 insertions(+), 6 deletions(-)
+
+diff --git a/src/xrt/compositor/main/comp_window_direct.c b/src/xrt/compositor/main/comp_window_direct.c
+index f8b7359..b70b9fd 100644
+--- a/src/xrt/compositor/main/comp_window_direct.c
++++ b/src/xrt/compositor/main/comp_window_direct.c
+@@ -78,6 +78,7 @@ print_modes(struct comp_target *ct, VkDisplayModePropertiesKHR *mode_properties,
+ static VkDisplayModeKHR
+ get_primary_display_mode(struct comp_target_swapchain *cts,
+                          VkDisplayKHR display,
++                         uint32_t mode_query_attempts,
+                          uint32_t *out_width,
+                          uint32_t *out_height)
+ {
+@@ -92,7 +93,7 @@ get_primary_display_mode(struct comp_target_swapchain *cts,
+ 	 * display that was just handed over (lease) or is still training can
+ 	 * report no modes for a moment (EDID read in flight), so retry briefly.
+ 	 */
+-	for (int attempt = 0; attempt < 10; attempt++) {
++	for (uint32_t attempt = 0; attempt < mode_query_attempts; attempt++) {
+ 		if (attempt > 0) {
+ 			os_nanosleep(100 * U_TIME_1MS_IN_NS);
+ 		}
+@@ -113,7 +114,9 @@ get_primary_display_mode(struct comp_target_swapchain *cts,
+ 		if (mode_count > 0) {
+ 			break;
+ 		}
+-		COMP_WARN(ct->c, "Display reports no modes (attempt %d), retrying", attempt + 1);
++		if (attempt + 1 < mode_query_attempts) {
++			COMP_WARN(ct->c, "Display reports no modes (attempt %u), retrying", attempt + 1);
++		}
+ 	}
+ 
+ 	if (mode_count == 0) {
+@@ -196,6 +199,17 @@ comp_window_direct_create_surface(struct comp_target_swapchain *cts,
+                                   VkDisplayKHR display,
+                                   uint32_t width,
+                                   uint32_t height)
++{
++	// A display that was just leased can report no modes for a moment.
++	return comp_window_direct_create_surface_attempts(cts, display, width, height, 10);
++}
++
++VkResult
++comp_window_direct_create_surface_attempts(struct comp_target_swapchain *cts,
++                                           VkDisplayKHR display,
++                                           uint32_t width,
++                                           uint32_t height,
++                                           uint32_t mode_query_attempts)
+ {
+ 	struct vk_bundle *vk = get_vk(cts);
+ 	VkDisplayPlanePropertiesKHR *plane_properties = NULL;
+@@ -226,6 +240,7 @@ comp_window_direct_create_surface(struct comp_target_swapchain *cts,
+ 	VkDisplayModeKHR display_mode = get_primary_display_mode( //
+ 	    cts,                                                  //
+ 	    display,                                              //
++	    mode_query_attempts,                                  //
+ 	    &mode_width,                                          //
+ 	    &mode_height);                                        //
+ 
+diff --git a/src/xrt/compositor/main/comp_window_direct.h b/src/xrt/compositor/main/comp_window_direct.h
+index 97a74fc..2c0c558 100644
+--- a/src/xrt/compositor/main/comp_window_direct.h
++++ b/src/xrt/compositor/main/comp_window_direct.h
+@@ -23,6 +23,17 @@ comp_window_direct_create_surface(struct comp_target_swapchain *cts,
+                                   uint32_t width,
+                                   uint32_t height);
+ 
++/*!
++ * Like @ref comp_window_direct_create_surface, but queries the display modes
++ * at most @p mode_query_attempts times (100 ms apart) before giving up.
++ */
++VkResult
++comp_window_direct_create_surface_attempts(struct comp_target_swapchain *cts,
++                                           VkDisplayKHR display,
++                                           uint32_t width,
++                                           uint32_t height,
++                                           uint32_t mode_query_attempts);
++
+ #ifdef VK_USE_PLATFORM_XLIB_XRANDR_EXT
+ 
+ int
+diff --git a/src/xrt/compositor/main/comp_window_direct_wayland.c b/src/xrt/compositor/main/comp_window_direct_wayland.c
+index e9343e3..d5c2fca 100644
+--- a/src/xrt/compositor/main/comp_window_direct_wayland.c
++++ b/src/xrt/compositor/main/comp_window_direct_wayland.c
+@@ -227,7 +227,8 @@ static VkResult
+ comp_window_direct_wayland_create_surface(struct comp_window_direct_wayland *w,
+                                           VkSurfaceKHR *surface,
+                                           uint32_t width,
+-                                          uint32_t height)
++                                          uint32_t height,
++                                          uint32_t mode_query_attempts)
+ {
+ 	struct vk_bundle *vk = get_vk(w);
+ 	w->vk_display = VK_NULL_HANDLE;
+@@ -253,7 +254,7 @@ comp_window_direct_wayland_create_surface(struct comp_window_direct_wayland *w,
+ 	// The driver now owns the leased fd and closes it in vkReleaseDisplayEXT.
+ 	w->lease->acquired = true;
+ 
+-	ret = comp_window_direct_create_surface(&w->base, w->vk_display, width, height);
++	ret = comp_window_direct_create_surface_attempts(&w->base, w->vk_display, width, height, mode_query_attempts);
+ 	if (ret != VK_SUCCESS) {
+ 		COMP_ERROR(w->base.base.c, "Failed to create surface: %s", vk_result_string(ret));
+ 	}
+@@ -267,7 +268,8 @@ comp_window_direct_wayland_init_swapchain(struct comp_target *w, uint32_t width,
+ 	struct comp_window_direct_wayland *w_wayland = (struct comp_window_direct_wayland *)w;
+ 	VkResult ret;
+ 
+-	ret = comp_window_direct_wayland_create_surface(w_wayland, &w_wayland->base.surface.handle, width, height);
++	// At startup there is nothing to fall back to, give the display up to a second.
++	ret = comp_window_direct_wayland_create_surface(w_wayland, &w_wayland->base.surface.handle, width, height, 10);
+ 	if (ret != VK_SUCCESS) {
+ 		COMP_ERROR(w->c, "Failed to create surface!");
+ 		return false;
+@@ -779,11 +781,17 @@ direct_wayland_try_reacquire(struct comp_window_direct_wayland *w)
+ 	}
+ 
+ 	// The extent is ignored, direct mode always uses the extent of the mode.
++	/*
++	 * Query the modes only once: the first lease after the display comes
++	 * back can be stale and report no modes, a fresh lease is the faster
++	 * way out (the headset gives up a few seconds after HPD returns).
++	 */
+ 	VkResult ret = comp_window_direct_wayland_create_surface( //
+ 	    w,                                                    //
+ 	    &w->base.surface.handle,                              //
+ 	    ct->c->settings.preferred.width,                      //
+-	    ct->c->settings.preferred.height);                    //
++	    ct->c->settings.preferred.height,                     //
++	    1);                                                   //
+ 	if (ret != VK_SUCCESS) {
+ 		COMP_ERROR(ct->c, "Failed to re-create the direct mode surface, will retry");
+ 		if (!w->lease->acquired) {
+-- 
+2.56.1
+

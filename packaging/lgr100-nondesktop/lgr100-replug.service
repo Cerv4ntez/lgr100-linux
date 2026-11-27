@@ -1,0 +1,8 @@
+[Unit]
+Description=Restart Monado after the LG 360 VR (R100) was plugged in again
+Documentation=file:///usr/share/doc/lgr100-nondesktop/README
+
+[Service]
+Type=oneshot
+# The OpenHMD driver doesn't reconnect to the headset, a new Monado does.
+ExecStart=/usr/bin/systemctl --user try-restart monado.service

@@ -1,0 +1,124 @@
+From 90010e2e7d82120f9baaaef27675d440f9d7656c Mon Sep 17 00:00:00 2001
+From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 09:49:45 +0100
+Subject: [PATCH 6/9] c/main: end the Wayland lease before releasing the leased
+ display
+
+vkReleaseDisplayEXT closes the leased fd, which ends the lease in the
+kernel. Destroying the wp_drm_lease_v1 afterwards makes the compositor's
+revoke fail with ENOENT, and mutter 51 crashes on that path. Destroy the
+lease and wait for the compositor (roundtrip) first, then release the
+display.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../main/comp_window_direct_wayland.c         | 50 +++++++++++++------
+ 1 file changed, 35 insertions(+), 15 deletions(-)
+
+diff --git a/src/xrt/compositor/main/comp_window_direct_wayland.c b/src/xrt/compositor/main/comp_window_direct_wayland.c
+index d6de146..e9343e3 100644
+--- a/src/xrt/compositor/main/comp_window_direct_wayland.c
++++ b/src/xrt/compositor/main/comp_window_direct_wayland.c
+@@ -164,6 +164,11 @@ comp_window_direct_wayland_destroy(struct comp_target *w)
+ 		}
+ 		if (w_wayland->lease->lease) {
+ 			wp_drm_lease_v1_destroy(w_wayland->lease->lease);
++			// The display (and with it the leased fd) is released later with
++			// the Vulkan instance, make sure the compositor revoked first.
++			if (w_wayland->display) {
++				wl_display_roundtrip(w_wayland->display);
++			}
+ 		}
+ 		free(w_wayland->lease);
+ 	}
+@@ -624,24 +629,45 @@ comp_window_direct_wayland_init(struct comp_target *w)
+  *
+  */
+ 
++/*!
++ * Give the lease and the display back.
++ *
++ * Order matters: the compositor must have processed the lease destroy request
++ * (roundtrip) before the leased fd is closed. Closing the fd (which
++ * vkReleaseDisplayEXT does for an acquired display) ends the lease in the
++ * kernel, the compositor's revoke then fails with ENOENT and mutter 51
++ * crashes on that error path.
++ */
+ static void
+ release_lease(struct comp_window_direct_wayland *w)
+ {
++	struct vk_bundle *vk = get_vk(w);
+ 	struct direct_wayland_lease *lease = w->lease;
++
++	// Also ends the lease if the compositor hasn't already, later events for it are dropped.
++	if (lease != NULL && lease->lease) {
++		wp_drm_lease_v1_destroy(lease->lease);
++		lease->lease = NULL;
++		if (w->display != NULL && wl_display_roundtrip(w->display) < 0) {
++			COMP_ERROR(w->base.base.c, "wl_display_roundtrip failed while releasing the lease");
++		}
++	}
++
++	// Closes the leased fd if the display was acquired from it.
++	if (w->vk_display != VK_NULL_HANDLE) {
++		vk->vkReleaseDisplayEXT(vk->physical_device, w->vk_display);
++		w->vk_display = VK_NULL_HANDLE;
++	}
++
+ 	if (lease == NULL) {
+ 		return;
+ 	}
+ 
+-	// An acquired fd is owned (and closed) by the Vulkan driver.
++	// A fd that was never acquired is still ours.
+ 	if (!lease->acquired && lease->leased_fd >= 0) {
+ 		close(lease->leased_fd);
+ 	}
+ 
+-	// Also ends the lease if the compositor hasn't already, later events for it are dropped.
+-	if (lease->lease) {
+-		wp_drm_lease_v1_destroy(lease->lease);
+-	}
+-
+ 	free(lease);
+ 	w->lease = NULL;
+ }
+@@ -662,13 +688,9 @@ direct_wayland_teardown(struct comp_window_direct_wayland *w)
+ 
+ 	comp_target_swapchain_release_surface(&w->base);
+ 
+-	if (w->vk_display != VK_NULL_HANDLE) {
+-		// Also closes the leased fd if it was acquired.
+-		vk->vkReleaseDisplayEXT(vk->physical_device, w->vk_display);
+-		w->vk_display = VK_NULL_HANDLE;
+-	}
+ 	w->base.display = VK_NULL_HANDLE;
+ 
++	// Lease destroy + roundtrip first, then vkReleaseDisplayEXT (see release_lease).
+ 	release_lease(w);
+ 	w->selected_connector = NULL;
+ 
+@@ -714,7 +736,6 @@ static bool
+ direct_wayland_try_reacquire(struct comp_window_direct_wayland *w)
+ {
+ 	struct comp_target *ct = &w->base.base;
+-	struct vk_bundle *vk = get_vk(w);
+ 
+ 	// Pick up new connector offers and lease events.
+ 	comp_window_direct_wayland_flush(ct);
+@@ -765,10 +786,9 @@ direct_wayland_try_reacquire(struct comp_window_direct_wayland *w)
+ 	    ct->c->settings.preferred.height);                    //
+ 	if (ret != VK_SUCCESS) {
+ 		COMP_ERROR(ct->c, "Failed to re-create the direct mode surface, will retry");
+-		if (w->vk_display != VK_NULL_HANDLE && w->lease->acquired) {
+-			vk->vkReleaseDisplayEXT(vk->physical_device, w->vk_display);
++		if (!w->lease->acquired) {
++			w->vk_display = VK_NULL_HANDLE; // not ours to release
+ 		}
+-		w->vk_display = VK_NULL_HANDLE;
+ 		release_lease(w);
+ 		w->selected_connector = NULL;
+ 		return false;
+-- 
+2.56.1
+

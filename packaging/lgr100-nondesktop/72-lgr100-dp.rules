@@ -1,0 +1,8 @@
+# Synthetic uevents (echo "change UUID HOTPLUG=1" > .../uevent) carry their
+# arguments as SYNTH_ARG_*; expose HOTPLUG so compositors re-probe connectors.
+ACTION=="change", SUBSYSTEM=="drm", ENV{SYNTH_ARG_HOTPLUG}=="1", ENV{HOTPLUG}="1"
+
+# LG 360 VR (R100): re-run DP detection when it is plugged in (missed HPD IRQ).
+# Retries for a few seconds, so run it outside udev's short-lived worker.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1004", ATTR{idProduct}=="6374", \
+    RUN+="/usr/bin/systemd-run --no-block --collect --unit=lgr100-dp-attach /usr/lib/lgr100-nondesktop/lgr100-dp"

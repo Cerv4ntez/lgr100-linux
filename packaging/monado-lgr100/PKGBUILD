@@ -1,0 +1,105 @@
+# Monado OpenXR runtime with LG 360 VR (R100) fixes (FOV and lens model,
+# recovery of a lost direct mode display, keep-running option), linked
+# against openhmd-lgr100. Based on the Arch/AUR monado PKGBUILD, minus the
+# drivers that need AUR-only libraries (RealSense, libsurvive, libuvc, ...).
+
+pkgname=monado-lgr100
+_pkgname=monado
+pkgver=25.1.0
+pkgrel=8
+pkgdesc='An open source OpenXR runtime (with LG R100 fixes)'
+arch=('x86_64')
+url='https://monado.dev/'
+license=('BSL-1.0')
+depends=(
+    'bluez-libs'
+    'cjson'
+    'dbus'
+    'glib2'
+    'glibc'
+    'gst-plugins-base-libs'
+    'gstreamer'
+    'hidapi'
+    'libbsd'
+    'libdrm'
+    'libgcc'
+    'libgl'
+    'libjpeg-turbo'
+    'libstdc++'
+    'libusb'
+    'libx11'
+    'libxcb'
+    'libxrandr'
+    'openhmd-lgr100'
+    'openvr'
+    'sdl2'
+    'systemd-libs'
+    'vulkan-icd-loader'
+    'wayland'
+    'zlib')
+makedepends=(
+    'cmake'
+    'eigen'
+    'glslang'
+    'ninja'
+    'python'
+    'vulkan-headers'
+    'wayland-protocols')
+optdepends=('xr-hardware: udev rules granting access to headsets')
+provides=("monado=${pkgver}" 'openxr-runtime')
+conflicts=('monado')
+install=monado.install
+# Patches: git format-patch v25.1.0..lgr100 in the local monado checkout.
+_patches=('0001-d-ohmd-compute-LGR100-FOV-for-the-rotated-per-eye-vi.patch'
+          '0002-d-ohmd-use-LG-s-Cardboard-lens-model-for-the-LGR100.patch'
+          '0003-c-main-recover-a-lost-Wayland-direct-mode-display.patch'
+          '0004-c-multi-add-XRT_COMPOSITOR_KEEP_RUNNING.patch'
+          '0005-c-main-don-t-crash-when-a-direct-mode-display-report.patch'
+          '0006-c-main-end-the-Wayland-lease-before-releasing-the-le.patch'
+          '0007-c-main-re-lease-at-once-when-a-recovered-display-rep.patch'
+          '0008-c-main-linear-swapchain-images-for-clients-on-anothe.patch'
+          '0009-c-client-copy-layers-of-cross-GPU-array-swapchains.patch')
+source=("https://gitlab.freedesktop.org/monado/monado/-/archive/v${pkgver}/${_pkgname}-v${pkgver}.tar.bz2"
+        "${_patches[@]}")
+sha256sums=('40291e8fa779f083658e7d813ef61c0c845d4f419cea73593d62b359cd781faa'
+            '882c12e1a788b007b9159fca4bfacba50c4757e9761d6ff2fdc2ddc2ba174b7d'
+            '8564b611094a198b3c21d1d2e4d69b09cf2ccdf2b1da26dd65f8f6b835ab0a5f'
+            '91df4de32cdb90a0cc78c5d49ae0196c96c9c8d2edd9d5c121b95ce14b874f75'
+            '379c989af154c1b256eec0c894d8bcd853908810a734aba0a387fabe03d0df1c'
+            '83dc657e1f442cc2f666f53e607d3e92c8b47b7a10fe5302c1e6b000f7ba75b4'
+            'bd3e8f952b0e0b2cbb49df31f1d4c74492da499286154d79908a65c6ba2d84d2'
+            '1c23d7d53159ca31e3122407ce2fc204ab1c201d9cce32ae453bc7738727d28a'
+            'f7816a1c655e5bb8b6d5de04f9bc9893120af8f800364abcf5b0dc9f1cc434e3'
+            '9c4877197bb2c43654b103947cea7b837906ef6ff322ca4e968b3be3de4020fb')
+
+prepare() {
+    cd "${_pkgname}-v${pkgver}"
+    for p in "${_patches[@]}"; do
+        patch -Np1 -i "../$p"
+    done
+}
+
+build() {
+    cmake -B build -S "${_pkgname}-v${pkgver}" \
+        -G Ninja \
+        -DCMAKE_BUILD_TYPE:STRING='None' \
+        -DCMAKE_INSTALL_PREFIX:PATH='/usr' \
+        -DBUILD_TESTING:BOOL='OFF' \
+        -DBUILD_DOC:BOOL='OFF' \
+        -DXRT_HAVE_SYSTEM_CJSON:BOOL='ON' \
+        -DXRT_BUILD_DRIVER_OHMD:BOOL='ON' \
+        -DXRT_HAVE_REALSENSE:BOOL='OFF' \
+        -DXRT_BUILD_DRIVER_REALSENSE:BOOL='OFF' \
+        -DXRT_BUILD_DRIVER_SURVIVE:BOOL='OFF' \
+        -DXRT_BUILD_DRIVER_DEPTHAI:BOOL='OFF' \
+        -DXRT_BUILD_DRIVER_ULV2:BOOL='OFF' \
+        -DXRT_HAVE_LIBUVC:BOOL='OFF' \
+        -DXRT_HAVE_OPENCV:BOOL='OFF' \
+        -DXRT_HAVE_ONNXRUNTIME:BOOL='OFF' \
+        -Wno-dev
+    cmake --build build
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install build
+}

@@ -1,0 +1,330 @@
+From 9028eb561e75fa457942d0509b13eb87f8b64a8c Mon Sep 17 00:00:00 2001
+From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 10:09:47 +0100
+Subject: [PATCH 8/9] c/main: linear swapchain images for clients on another
+ GPU
+
+Swapchain images are allocated on the compositor's GPU with optimal
+tiling and imported by the client. When the client renders on a
+different GPU (e.g. dGPU app, iGPU drives the HMD) the optimal tilings
+don't match and the image comes out scrambled.
+
+When the client GPU differs from the compositor GPU (or with
+XRT_COMPOSITOR_LINEAR_SWAPCHAINS=1), allocate single-layer, single-mip
+colour swapchains with linear tiling and tell the client via a new
+is_linear flag on xrt_image_native (carried over IPC in
+swapchain_create); Vulkan and GL importers use the matching tiling.
+Linear array images are left optimal: their row pitch differs between
+drivers (RADV gfx12 aligns linear arrays to 128 bytes, gfx10.3 to 256).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/xrt/auxiliary/ogl/ogl_helpers.c           |  6 +++
+ src/xrt/auxiliary/vk/vk_helpers.c             |  3 +-
+ src/xrt/auxiliary/vk/vk_helpers.h             |  7 ++++
+ src/xrt/auxiliary/vk/vk_image_allocator.c     | 40 ++++++++++++++++++-
+ src/xrt/auxiliary/vk/vk_image_allocator.h     |  1 +
+ .../client/comp_gl_memobj_swapchain.c         |  5 +++
+ src/xrt/compositor/main/comp_compositor.c     | 13 ++++++
+ src/xrt/compositor/util/comp_scratch.c        |  1 +
+ src/xrt/compositor/util/comp_swapchain.c      |  1 +
+ src/xrt/include/xrt/xrt_compositor.h          |  8 ++++
+ src/xrt/ipc/client/ipc_client_compositor.c    |  3 ++
+ src/xrt/ipc/server/ipc_server_handler.c       |  3 ++
+ src/xrt/ipc/shared/proto/50-swapchain.json    |  3 +-
+ 13 files changed, 91 insertions(+), 3 deletions(-)
+
+diff --git a/src/xrt/auxiliary/ogl/ogl_helpers.c b/src/xrt/auxiliary/ogl/ogl_helpers.c
+index 16cd9d0..86438c2 100644
+--- a/src/xrt/auxiliary/ogl/ogl_helpers.c
++++ b/src/xrt/auxiliary/ogl/ogl_helpers.c
+@@ -143,6 +143,12 @@ ogl_import_from_native(struct xrt_image_native *natives,
+ #endif
+ 		CHECK_GL();
+ 
++		// Must match the exporter's layout (cross-GPU images are linear).
++		if (natives[i].is_linear) {
++			glTextureParameteri(results->textures[i], GL_TEXTURE_TILING_EXT, GL_LINEAR_TILING_EXT);
++			CHECK_GL();
++		}
++
+ 		if (info->array_size == 1) {
+ 			glTextureStorageMem2DEXT( //
+ 			    results->textures[i], //
+diff --git a/src/xrt/auxiliary/vk/vk_helpers.c b/src/xrt/auxiliary/vk/vk_helpers.c
+index 9be891e..ba16204 100644
+--- a/src/xrt/auxiliary/vk/vk_helpers.c
++++ b/src/xrt/auxiliary/vk/vk_helpers.c
+@@ -1166,7 +1166,8 @@ vk_create_image_from_native(struct vk_bundle *vk,
+ 	    .mipLevels = info->mip_count,
+ 	    .arrayLayers = info->array_size,
+ 	    .samples = VK_SAMPLE_COUNT_1_BIT,
+-	    .tiling = VK_IMAGE_TILING_OPTIMAL,
++	    // Must match how the exporter laid out the image (cross-GPU: linear).
++	    .tiling = image_native->is_linear ? VK_IMAGE_TILING_LINEAR : VK_IMAGE_TILING_OPTIMAL,
+ 	    .usage = image_usage,
+ 	    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+ 	    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+diff --git a/src/xrt/auxiliary/vk/vk_helpers.h b/src/xrt/auxiliary/vk/vk_helpers.h
+index b3efd6a..476a20e 100644
+--- a/src/xrt/auxiliary/vk/vk_helpers.h
++++ b/src/xrt/auxiliary/vk/vk_helpers.h
+@@ -237,6 +237,13 @@ struct vk_bundle
+ 	//! Is the GPU a tegra device.
+ 	bool is_tegra;
+ 
++	/*!
++	 * Allocate swapchain images with linear tiling where possible, set when
++	 * clients render on a different GPU than this device (cross-GPU), the
++	 * optimal tilings of different GPUs don't match.
++	 */
++	bool linear_swapchain_images;
++
+ 
+ 	VkDebugReportCallbackEXT debug_report_cb;
+ 
+diff --git a/src/xrt/auxiliary/vk/vk_image_allocator.c b/src/xrt/auxiliary/vk/vk_image_allocator.c
+index 33bd0c4..d11c714 100644
+--- a/src/xrt/auxiliary/vk/vk_image_allocator.c
++++ b/src/xrt/auxiliary/vk/vk_image_allocator.c
+@@ -245,6 +245,42 @@ create_image(struct vk_bundle *vk, const struct xrt_swapchain_create_info *info,
+ 		image_create_flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+ 	}
+ 
++	/*
++	 * Cross-GPU clients need linear images, optimal tiling differs between
++	 * GPUs. Only single layer, single mip colour images: the linear layout of
++	 * those matches between drivers (row pitch aligned to 256 bytes), the
++	 * pitch of linear array images does not (RADV gfx12 aligns to 128).
++	 */
++	VkImageTiling tiling = VK_IMAGE_TILING_OPTIMAL;
++	if (vk->linear_swapchain_images) {
++		VkPhysicalDeviceImageFormatInfo2 linear_info = {
++		    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
++		    .format = image_format,
++		    .type = VK_IMAGE_TYPE_2D,
++		    .tiling = VK_IMAGE_TILING_LINEAR,
++		    .usage = image_usage,
++		    .flags = image_create_flags,
++		};
++		VkImageFormatProperties2 linear_props = {
++		    .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
++		};
++		bool simple = info->mip_count == 1 && info->array_size == 1 && info->face_count == 1 &&
++		              (image_usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) == 0;
++		bool supported = simple && vk->vkGetPhysicalDeviceImageFormatProperties2( //
++		                               vk->physical_device, &linear_info, &linear_props) == VK_SUCCESS;
++		if (supported) {
++			tiling = VK_IMAGE_TILING_LINEAR;
++		} else if ((image_usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0) {
++			// Depth can't be linear; only matters if the compositor uses depth layers.
++			U_LOG_D("create_image: cross-GPU client, depth swapchain stays optimal");
++		} else {
++			U_LOG_W("create_image: cross-GPU client, but swapchain (%ux%u, %u mips, %u layers, %u faces, "
++			        "format %d) can't be linear, the client's image will likely be garbled",
++			        info->width, info->height, info->mip_count, info->array_size, info->face_count,
++			        image_format);
++		}
++	}
++
+ 	VkImageCreateInfo create_info = {
+ 	    .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+ 	    .pNext = next_chain,
+@@ -255,7 +291,7 @@ create_image(struct vk_bundle *vk, const struct xrt_swapchain_create_info *info,
+ 	    .mipLevels = info->mip_count,
+ 	    .arrayLayers = info->array_size * info->face_count,
+ 	    .samples = VK_SAMPLE_COUNT_1_BIT,
+-	    .tiling = VK_IMAGE_TILING_OPTIMAL,
++	    .tiling = tiling,
+ 	    .usage = image_usage,
+ 	    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+ 	    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+@@ -361,6 +397,7 @@ create_image(struct vk_bundle *vk, const struct xrt_swapchain_create_info *info,
+ 	out_image->memory = device_memory;
+ 	out_image->size = memory_requirements.memoryRequirements.size;
+ 	out_image->use_dedicated_allocation = use_dedicated_allocation;
++	out_image->is_linear = tiling == VK_IMAGE_TILING_LINEAR;
+ 
+ 	return ret;
+ }
+@@ -475,6 +512,7 @@ vk_ic_from_natives(struct vk_bundle *vk,
+ 
+ 		VK_NAME_IMAGE(vk, out_vkic->images[i].handle, "vk_image_collection image");
+ 		VK_NAME_DEVICE_MEMORY(vk, out_vkic->images[i].memory, "vk_image_collection device_memory");
++		out_vkic->images[i].is_linear = native_images[i].is_linear;
+ 
+ 		native_images[i].handle = buf;
+ 	}
+diff --git a/src/xrt/auxiliary/vk/vk_image_allocator.h b/src/xrt/auxiliary/vk/vk_image_allocator.h
+index 9beac50..d5e09b5 100644
+--- a/src/xrt/auxiliary/vk/vk_image_allocator.h
++++ b/src/xrt/auxiliary/vk/vk_image_allocator.h
+@@ -30,6 +30,7 @@ struct vk_image
+ 	VkDeviceMemory memory;
+ 	VkDeviceSize size;
+ 	bool use_dedicated_allocation;
++	bool is_linear;
+ };
+ 
+ struct vk_image_collection
+diff --git a/src/xrt/compositor/client/comp_gl_memobj_swapchain.c b/src/xrt/compositor/client/comp_gl_memobj_swapchain.c
+index fb278f9..17fb2a1 100644
+--- a/src/xrt/compositor/client/comp_gl_memobj_swapchain.c
++++ b/src/xrt/compositor/client/comp_gl_memobj_swapchain.c
+@@ -135,6 +135,11 @@ client_gl_memobj_swapchain_create(struct xrt_compositor *xc,
+ 		// We have consumed this now, make sure it's not freed again.
+ 		xscn->images[i].handle = XRT_GRAPHICS_BUFFER_HANDLE_INVALID;
+ 
++		// Must match the exporter's layout (cross-GPU images are linear).
++		if (xscn->images[i].is_linear) {
++			glTexParameteri(tex_target, GL_TEXTURE_TILING_EXT, GL_LINEAR_TILING_EXT);
++		}
++
+ 		if (info->array_size == 1) {
+ 			glTexStorageMem2DEXT(tex_target, info->mip_count, (GLuint)info->format, info->width,
+ 			                     info->height, sc->memory[i], 0);
+diff --git a/src/xrt/compositor/main/comp_compositor.c b/src/xrt/compositor/main/comp_compositor.c
+index 41dfe48..056340b 100644
+--- a/src/xrt/compositor/main/comp_compositor.c
++++ b/src/xrt/compositor/main/comp_compositor.c
+@@ -93,6 +93,7 @@
+ #define WINDOW_TITLE "Monado"
+ 
+ DEBUG_GET_ONCE_BOOL_OPTION(disable_deferred, "XRT_COMPOSITOR_DISABLE_DEFERRED", false)
++DEBUG_GET_ONCE_BOOL_OPTION(linear_swapchains, "XRT_COMPOSITOR_LINEAR_SWAPCHAINS", false)
+ 
+ 
+ /*
+@@ -736,6 +737,18 @@ compositor_init_vulkan(struct comp_compositor *c)
+ 	c->settings.client_gpu_deviceLUID = vk_res.client_gpu_deviceLUID;
+ 	c->settings.client_gpu_deviceLUID_valid = vk_res.client_gpu_deviceLUID_valid;
+ 
++	/*
++	 * Clients on another GPU can't use images in our GPU's optimal tiling,
++	 * give them linear images. XRT_COMPOSITOR_LINEAR_SWAPCHAINS forces it.
++	 */
++	bool cross_gpu = memcmp(vk_res.client_gpu_deviceUUID.data, vk_res.selected_gpu_deviceUUID.data,
++	                        sizeof(vk_res.client_gpu_deviceUUID.data)) != 0;
++	vk->linear_swapchain_images = cross_gpu || debug_get_bool_option_linear_swapchains();
++	if (vk->linear_swapchain_images) {
++		COMP_INFO(c, "Clients render on GPU %d, compositor on GPU %d: using linear swapchain images%s",
++		          vk_res.client_gpu_index, vk_res.selected_gpu_index, cross_gpu ? "" : " (forced)");
++	}
++
+ 	// Tie the lifetimes of swapchains to Vulkan.
+ 	xrt_result_t xret = comp_swapchain_shared_init(&c->base.cscs, vk);
+ 	if (xret != XRT_SUCCESS) {
+diff --git a/src/xrt/compositor/util/comp_scratch.c b/src/xrt/compositor/util/comp_scratch.c
+index 716be02..75809e2 100644
+--- a/src/xrt/compositor/util/comp_scratch.c
++++ b/src/xrt/compositor/util/comp_scratch.c
+@@ -242,6 +242,7 @@ tmp_take(struct tmp *t,
+ 
+ 		native_images[i].size = t->vkic.images[i].size;
+ 		native_images[i].use_dedicated_allocation = t->vkic.images[i].use_dedicated_allocation;
++		native_images[i].is_linear = t->vkic.images[i].is_linear;
+ 		native_images[i].handle = t->handles[i]; // Move
+ 
+ 		t->srgb_views[i] = VK_NULL_HANDLE;
+diff --git a/src/xrt/compositor/util/comp_swapchain.c b/src/xrt/compositor/util/comp_swapchain.c
+index dea3beb..0c03749 100644
+--- a/src/xrt/compositor/util/comp_swapchain.c
++++ b/src/xrt/compositor/util/comp_swapchain.c
+@@ -539,6 +539,7 @@ comp_swapchain_create_init(struct comp_swapchain *sc,
+ 		sc->base.images[i].handle = handles[i];
+ 		sc->base.images[i].size = sc->vkic.images[i].size;
+ 		sc->base.images[i].use_dedicated_allocation = sc->vkic.images[i].use_dedicated_allocation;
++		sc->base.images[i].is_linear = sc->vkic.images[i].is_linear;
+ 	}
+ 
+ 	xrt_result_t res = do_post_create_vulkan_setup(vk, info, sc);
+diff --git a/src/xrt/include/xrt/xrt_compositor.h b/src/xrt/include/xrt/xrt_compositor.h
+index 1ae33e2..db0fca1 100644
+--- a/src/xrt/include/xrt/xrt_compositor.h
++++ b/src/xrt/include/xrt/xrt_compositor.h
+@@ -2178,6 +2178,14 @@ struct xrt_image_native
+ 	 */
+ 	bool use_dedicated_allocation;
+ 
++	/*!
++	 * Is the image laid out linearly (VK_IMAGE_TILING_LINEAR) instead of
++	 * the GPU specific optimal tiling. Used when the client renders on a
++	 * different GPU than the compositor, the importer must use the same
++	 * tiling.
++	 */
++	bool is_linear;
++
+ 	/*!
+ 	 * Is the native buffer handle a DXGI handle?
+ 	 *
+diff --git a/src/xrt/ipc/client/ipc_client_compositor.c b/src/xrt/ipc/client/ipc_client_compositor.c
+index 7e299c6..b84c843 100644
+--- a/src/xrt/ipc/client/ipc_client_compositor.c
++++ b/src/xrt/ipc/client/ipc_client_compositor.c
+@@ -279,6 +279,7 @@ swapchain_server_create(struct ipc_client_compositor *icc,
+ 	uint32_t image_count;
+ 	uint64_t size;
+ 	bool use_dedicated_allocation;
++	bool is_linear;
+ 
+ 	xret = ipc_call_swapchain_create( //
+ 	    icc->ipc_c,                   // connection
+@@ -287,6 +288,7 @@ swapchain_server_create(struct ipc_client_compositor *icc,
+ 	    &image_count,                 // out
+ 	    &size,                        // out
+ 	    &use_dedicated_allocation,    // out
++	    &is_linear,                   // out
+ 	    remote_handles,               // handles
+ 	    XRT_MAX_SWAPCHAIN_IMAGES);    // handles
+ 	if (xret == XRT_ERROR_SWAPCHAIN_FLAG_VALID_BUT_UNSUPPORTED) {
+@@ -311,6 +313,7 @@ swapchain_server_create(struct ipc_client_compositor *icc,
+ 		ics->base.images[i].handle = remote_handles[i];
+ 		ics->base.images[i].size = size;
+ 		ics->base.images[i].use_dedicated_allocation = use_dedicated_allocation;
++		ics->base.images[i].is_linear = is_linear;
+ 	}
+ 
+ 	*out_xsc = &ics->base.base;
+diff --git a/src/xrt/ipc/server/ipc_server_handler.c b/src/xrt/ipc/server/ipc_server_handler.c
+index 3160896..9a947b9 100644
+--- a/src/xrt/ipc/server/ipc_server_handler.c
++++ b/src/xrt/ipc/server/ipc_server_handler.c
+@@ -1665,6 +1665,7 @@ ipc_handle_swapchain_create(volatile struct ipc_client_state *ics,
+                             uint32_t *out_image_count,
+                             uint64_t *out_size,
+                             bool *out_use_dedicated_allocation,
++                            bool *out_is_linear,
+                             uint32_t max_handle_capacity,
+                             xrt_graphics_buffer_handle_t *out_handles,
+                             uint32_t *out_handle_count)
+@@ -1709,11 +1710,13 @@ ipc_handle_swapchain_create(volatile struct ipc_client_state *ics,
+ 	for (size_t i = 1; i < xsc->image_count; i++) {
+ 		assert(xscn->images[0].size == xscn->images[i].size);
+ 		assert(xscn->images[0].use_dedicated_allocation == xscn->images[i].use_dedicated_allocation);
++		assert(xscn->images[0].is_linear == xscn->images[i].is_linear);
+ 	}
+ 
+ 	// Assuming all images allocated in the same swapchain have the same allocation requirements.
+ 	*out_size = xscn->images[0].size;
+ 	*out_use_dedicated_allocation = xscn->images[0].use_dedicated_allocation;
++	*out_is_linear = xscn->images[0].is_linear;
+ 	*out_id = index;
+ 	*out_image_count = xsc->image_count;
+ 
+diff --git a/src/xrt/ipc/shared/proto/50-swapchain.json b/src/xrt/ipc/shared/proto/50-swapchain.json
+index 429e81c..24d05bb 100644
+--- a/src/xrt/ipc/shared/proto/50-swapchain.json
++++ b/src/xrt/ipc/shared/proto/50-swapchain.json
+@@ -18,7 +18,8 @@
+ 			{"name": "id", "type": "uint32_t"},
+ 			{"name": "image_count", "type": "uint32_t"},
+ 			{"name": "size", "type": "uint64_t"},
+-			{"name": "use_dedicated_allocation", "type": "bool"}
++			{"name": "use_dedicated_allocation", "type": "bool"},
++			{"name": "is_linear", "type": "bool"}
+ 		],
+ 		"out_handles": {"type": "xrt_graphics_buffer_handle_t"}
+ 	},
+-- 
+2.56.1
+

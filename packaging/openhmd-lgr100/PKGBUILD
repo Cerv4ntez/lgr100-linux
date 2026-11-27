@@ -1,0 +1,38 @@
+# OpenHMD with the reworked LG 360 VR (R100) driver.
+# To build from a local checkout instead, use git+file:///path/to/checkout.
+
+pkgname=openhmd-lgr100
+_srcname=openhmd
+pkgver=r522.45aca2a
+pkgrel=1
+pkgdesc='API and drivers for immersive technology devices (with LG R100 fixes)'
+arch=('x86_64')
+url='https://github.com/Cerv4ntez/OpenHMD-LGR100'
+license=('BSL-1.0')
+depends=('glibc')
+makedepends=('git' 'meson')
+optdepends=('xr-hardware: udev rules granting access to the headset')
+provides=("openhmd=0.3.0" 'libopenhmd.so')
+conflicts=('openhmd')
+source=("${_srcname}::git+https://github.com/Cerv4ntez/OpenHMD-LGR100.git#branch=main")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "$_srcname"
+    printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+build() {
+    # hidraw backend: talks to /dev/hidraw* and leaves the kernel's usbhid
+    # driver bound, so no libusb/hidapi at runtime.
+    arch-meson "$_srcname" build \
+        -Dhidapi=hidraw \
+        -Dexamples='' \
+        -Dtests=false
+    meson compile -C build
+}
+
+package() {
+    meson install -C build --destdir "$pkgdir"
+    install -Dm644 "$_srcname/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

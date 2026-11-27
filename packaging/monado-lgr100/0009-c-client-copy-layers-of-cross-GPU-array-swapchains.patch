@@ -1,0 +1,600 @@
+From 4b2c6fae06e96b55f6d779dd53645b9a9fdab579 Mon Sep 17 00:00:00 2001
+From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 10:23:42 +0100
+Subject: [PATCH 9/9] c/client: copy layers of cross-GPU array swapchains
+
+Linear array images are laid out differently by different drivers (RADV
+gfx12 aligns the row pitch of linear arrays to 128 bytes, gfx10.3 to 256,
+and each only accepts its own pitch for explicit layouts), so a client on
+another GPU can't import the compositor's linear array images directly.
+
+Allocate array swapchains linear too and report their row and layer
+pitch (xrt_image_native, IPC swapchain_create). The Vulkan client then
+gives the app a local optimal image and, in the prerecorded release
+command buffer, copies each layer into the shared memory imported as a
+buffer, at the compositor's pitches. Rendering stays in the app GPU's
+memory, one copy per frame crosses the bus.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/xrt/auxiliary/vk/vk_image_allocator.c  |  34 ++-
+ src/xrt/auxiliary/vk/vk_image_allocator.h  |   2 +
+ src/xrt/compositor/client/comp_vk_client.c | 313 ++++++++++++++++++++-
+ src/xrt/compositor/client/comp_vk_client.h |   9 +
+ src/xrt/compositor/util/comp_scratch.c     |   2 +
+ src/xrt/compositor/util/comp_swapchain.c   |   2 +
+ src/xrt/include/xrt/xrt_compositor.h       |   9 +
+ src/xrt/ipc/client/ipc_client_compositor.c |   6 +
+ src/xrt/ipc/server/ipc_server_handler.c    |   4 +
+ src/xrt/ipc/shared/proto/50-swapchain.json |   4 +-
+ 10 files changed, 368 insertions(+), 17 deletions(-)
+
+diff --git a/src/xrt/auxiliary/vk/vk_image_allocator.c b/src/xrt/auxiliary/vk/vk_image_allocator.c
+index d11c714..ffd6992 100644
+--- a/src/xrt/auxiliary/vk/vk_image_allocator.c
++++ b/src/xrt/auxiliary/vk/vk_image_allocator.c
+@@ -7,6 +7,7 @@
+  * @ingroup aux_vk
+  */
+ 
++#include <inttypes.h>
+ #include "util/u_misc.h"
+ #include "util/u_logging.h"
+ #include "util/u_handles.h"
+@@ -247,9 +248,11 @@ create_image(struct vk_bundle *vk, const struct xrt_swapchain_create_info *info,
+ 
+ 	/*
+ 	 * Cross-GPU clients need linear images, optimal tiling differs between
+-	 * GPUs. Only single layer, single mip colour images: the linear layout of
+-	 * those matches between drivers (row pitch aligned to 256 bytes), the
+-	 * pitch of linear array images does not (RADV gfx12 aligns to 128).
++	 * GPUs. Single layer linear images have the same layout on the drivers
++	 * we know (row pitch aligned to 256 bytes) and are imported directly.
++	 * Linear array layouts differ between drivers (RADV gfx12 aligns the
++	 * row pitch to 128 bytes), clients render those to a local image and
++	 * copy each layer in using the pitches we report (comp_vk_client).
+ 	 */
+ 	VkImageTiling tiling = VK_IMAGE_TILING_OPTIMAL;
+ 	if (vk->linear_swapchain_images) {
+@@ -264,7 +267,7 @@ create_image(struct vk_bundle *vk, const struct xrt_swapchain_create_info *info,
+ 		VkImageFormatProperties2 linear_props = {
+ 		    .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+ 		};
+-		bool simple = info->mip_count == 1 && info->array_size == 1 && info->face_count == 1 &&
++		bool simple = info->mip_count == 1 && info->face_count == 1 &&
+ 		              (image_usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) == 0;
+ 		bool supported = simple && vk->vkGetPhysicalDeviceImageFormatProperties2( //
+ 		                               vk->physical_device, &linear_info, &linear_props) == VK_SUCCESS;
+@@ -398,6 +401,27 @@ create_image(struct vk_bundle *vk, const struct xrt_swapchain_create_info *info,
+ 	out_image->size = memory_requirements.memoryRequirements.size;
+ 	out_image->use_dedicated_allocation = use_dedicated_allocation;
+ 	out_image->is_linear = tiling == VK_IMAGE_TILING_LINEAR;
++	out_image->linear_row_pitch = 0;
++	out_image->linear_layer_pitch = 0;
++
++	if (out_image->is_linear) {
++		VkImageSubresource sub0 = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = 0, .arrayLayer = 0};
++		VkSubresourceLayout layout0 = {0};
++		vk->vkGetImageSubresourceLayout(vk->device, image, &sub0, &layout0);
++		out_image->linear_row_pitch = layout0.rowPitch;
++
++		if (info->array_size > 1) {
++			VkImageSubresource sub1 = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = 0, .arrayLayer = 1};
++			VkSubresourceLayout layout1 = {0};
++			vk->vkGetImageSubresourceLayout(vk->device, image, &sub1, &layout1);
++			out_image->linear_layer_pitch = layout1.offset - layout0.offset;
++		}
++
++		if (layout0.offset != 0) {
++			U_LOG_W("create_image: linear image layer 0 at offset %" PRIu64 ", cross-GPU clients assume 0",
++			        (uint64_t)layout0.offset);
++		}
++	}
+ 
+ 	return ret;
+ }
+@@ -513,6 +537,8 @@ vk_ic_from_natives(struct vk_bundle *vk,
+ 		VK_NAME_IMAGE(vk, out_vkic->images[i].handle, "vk_image_collection image");
+ 		VK_NAME_DEVICE_MEMORY(vk, out_vkic->images[i].memory, "vk_image_collection device_memory");
+ 		out_vkic->images[i].is_linear = native_images[i].is_linear;
++		out_vkic->images[i].linear_row_pitch = native_images[i].linear_row_pitch;
++		out_vkic->images[i].linear_layer_pitch = native_images[i].linear_layer_pitch;
+ 
+ 		native_images[i].handle = buf;
+ 	}
+diff --git a/src/xrt/auxiliary/vk/vk_image_allocator.h b/src/xrt/auxiliary/vk/vk_image_allocator.h
+index d5e09b5..aa04cef 100644
+--- a/src/xrt/auxiliary/vk/vk_image_allocator.h
++++ b/src/xrt/auxiliary/vk/vk_image_allocator.h
+@@ -31,6 +31,8 @@ struct vk_image
+ 	VkDeviceSize size;
+ 	bool use_dedicated_allocation;
+ 	bool is_linear;
++	VkDeviceSize linear_row_pitch;
++	VkDeviceSize linear_layer_pitch;
+ };
+ 
+ struct vk_image_collection
+diff --git a/src/xrt/compositor/client/comp_vk_client.c b/src/xrt/compositor/client/comp_vk_client.c
+index cb79efa..59a7df1 100644
+--- a/src/xrt/compositor/client/comp_vk_client.c
++++ b/src/xrt/compositor/client/comp_vk_client.c
+@@ -280,6 +280,16 @@ client_vk_swapchain_destroy(struct xrt_swapchain *xsc)
+ 			vk->vkFreeMemory(vk->device, sc->mems[i], NULL);
+ 			sc->mems[i] = VK_NULL_HANDLE;
+ 		}
++
++		if (sc->staging_buffers[i] != VK_NULL_HANDLE) {
++			vk->vkDestroyBuffer(vk->device, sc->staging_buffers[i], NULL);
++			sc->staging_buffers[i] = VK_NULL_HANDLE;
++		}
++
++		if (sc->staging_mems[i] != VK_NULL_HANDLE) {
++			vk->vkFreeMemory(vk->device, sc->staging_mems[i], NULL);
++			sc->staging_mems[i] = VK_NULL_HANDLE;
++		}
+ 	}
+ 
+ 	// Drop our reference, does NULL checking.
+@@ -635,6 +645,261 @@ client_vk_compositor_get_swapchain_create_properties(struct xrt_compositor *xc,
+ 	return xrt_comp_get_swapchain_create_properties(to_native_compositor(xc), info, xsccp);
+ }
+ 
++/*
++ *
++ * Cross-GPU array swapchains.
++ *
++ */
++
++//! Bytes per texel of the colour formats Monado offers for swapchains, 0 if unknown.
++static uint32_t
++staged_texel_size(VkFormat format)
++{
++	switch (format) {
++	case VK_FORMAT_R16G16B16A16_UNORM:
++	case VK_FORMAT_R16G16B16A16_SFLOAT: return 8;
++	case VK_FORMAT_R16G16B16_UNORM:
++	case VK_FORMAT_R16G16B16_SFLOAT: return 6;
++	case VK_FORMAT_R8G8B8A8_SRGB:
++	case VK_FORMAT_B8G8R8A8_SRGB:
++	case VK_FORMAT_R8G8B8A8_UNORM:
++	case VK_FORMAT_B8G8R8A8_UNORM:
++	case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return 4;
++	case VK_FORMAT_R8G8B8_SRGB:
++	case VK_FORMAT_R8G8B8_UNORM:
++	case VK_FORMAT_B8G8R8_UNORM: return 3;
++	case VK_FORMAT_R5G6B5_UNORM_PACK16: return 2;
++	default: return 0;
++	}
++}
++
++/*!
++ * Linear array images are laid out differently by different drivers, so a
++ * client on another GPU can't import them as images. It renders to a local
++ * image and copies each layer into the shared memory instead, which needs
++ * the pitches to be whole texels (and offsets 4 byte aligned).
++ */
++static bool
++should_stage(struct vk_bundle *vk, const struct xrt_swapchain_create_info *info, const struct xrt_image_native *native)
++{
++	if (!native->is_linear || info->array_size <= 1) {
++		return false;
++	}
++
++	uint32_t texel = staged_texel_size((VkFormat)info->format);
++	if (texel == 0 || native->linear_row_pitch == 0 || native->linear_row_pitch % texel != 0 ||
++	    native->linear_layer_pitch % texel != 0 || native->linear_layer_pitch % 4 != 0) {
++		VK_WARN(vk,
++		        "Cross-GPU array swapchain (format %u, row pitch %" PRIu64 ", layer pitch %" PRIu64
++		        ") can't be copied, its image will likely be garbled",
++		        (unsigned)info->format, native->linear_row_pitch, native->linear_layer_pitch);
++		return false;
++	}
++
++	return true;
++}
++
++//! Local (app GPU) image the app renders to, the layers get copied out on release.
++static VkResult
++create_staged_image(struct vk_bundle *vk,
++                    const struct xrt_swapchain_create_info *info,
++                    VkImage *out_image,
++                    VkDeviceMemory *out_mem)
++{
++	VkImageUsageFlags usage = vk_csci_get_image_usage_flags(vk, (VkFormat)info->format, info->bits);
++	if (usage == 0) {
++		return VK_ERROR_FEATURE_NOT_PRESENT;
++	}
++	usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
++
++	VkImageCreateFlags flags = 0;
++	if ((info->bits & XRT_SWAPCHAIN_USAGE_MUTABLE_FORMAT) != 0) {
++		flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
++	}
++	if ((info->create & XRT_SWAPCHAIN_CREATE_PROTECTED_CONTENT) != 0) {
++		flags |= VK_IMAGE_CREATE_PROTECTED_BIT;
++	}
++
++	VkFormat view_formats[XRT_MAX_SWAPCHAIN_CREATE_INFO_FORMAT_LIST_COUNT] = {0};
++	for (uint32_t i = 0; i < info->format_count; i++) {
++		view_formats[i] = (VkFormat)info->formats[i];
++	}
++	VkImageFormatListCreateInfoKHR format_list = {
++	    .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO_KHR,
++	    .viewFormatCount = info->format_count,
++	    .pViewFormats = view_formats,
++	};
++	bool use_format_list = (flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) != 0 && vk->has_KHR_image_format_list &&
++	                       info->format_count > 0;
++
++	VkImageCreateInfo image_info = {
++	    .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++	    .pNext = use_format_list ? &format_list : NULL,
++	    .flags = flags,
++	    .imageType = VK_IMAGE_TYPE_2D,
++	    .format = (VkFormat)info->format,
++	    .extent = {.width = info->width, .height = info->height, .depth = 1},
++	    .mipLevels = info->mip_count,
++	    .arrayLayers = info->array_size,
++	    .samples = VK_SAMPLE_COUNT_1_BIT,
++	    .tiling = VK_IMAGE_TILING_OPTIMAL,
++	    .usage = usage,
++	    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++	    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++	};
++
++	VkImage image = VK_NULL_HANDLE;
++	VkResult ret = vk->vkCreateImage(vk->device, &image_info, NULL, &image);
++	if (ret != VK_SUCCESS) {
++		VK_ERROR(vk, "vkCreateImage: %s", vk_result_string(ret));
++		return ret;
++	}
++
++	VkMemoryRequirements requirements = {0};
++	vk->vkGetImageMemoryRequirements(vk->device, image, &requirements);
++
++	ret = vk_alloc_and_bind_image_memory(vk, image, &requirements, NULL, "create_staged_image", out_mem);
++	if (ret != VK_SUCCESS) {
++		vk->vkDestroyImage(vk->device, image, NULL);
++		return ret;
++	}
++
++	*out_image = image;
++	return VK_SUCCESS;
++}
++
++//! The shared memory (allocated on the compositor's GPU) as a buffer to copy into, consumes the handle.
++static VkResult
++import_staging_buffer(struct vk_bundle *vk,
++                      struct xrt_image_native *native,
++                      VkBuffer *out_buffer,
++                      VkDeviceMemory *out_mem)
++{
++	VkExternalMemoryBufferCreateInfo external_info = {
++	    .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
++	    .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT_KHR,
++	};
++	VkBufferCreateInfo buffer_info = {
++	    .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
++	    .pNext = &external_info,
++	    .size = native->size,
++	    .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++	    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++	};
++
++	VkBuffer buffer = VK_NULL_HANDLE;
++	VkResult ret = vk->vkCreateBuffer(vk->device, &buffer_info, NULL, &buffer);
++	if (ret != VK_SUCCESS) {
++		VK_ERROR(vk, "vkCreateBuffer: %s", vk_result_string(ret));
++		return ret;
++	}
++
++	VkMemoryRequirements requirements = {0};
++	vk->vkGetBufferMemoryRequirements(vk->device, buffer, &requirements);
++
++	uint32_t memory_type_index = UINT32_MAX;
++	if (!vk_get_memory_type(vk, requirements.memoryTypeBits, 0, &memory_type_index)) {
++		VK_ERROR(vk, "No memory type for the staging buffer");
++		vk->vkDestroyBuffer(vk->device, buffer, NULL);
++		return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++	}
++
++#if defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_FD)
++	VkImportMemoryFdInfoKHR import_info = {
++	    .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
++	    .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT_KHR,
++	    .fd = native->handle,
++	};
++#else
++#error "cross-GPU staging only implemented for fd handles"
++#endif
++
++	VkMemoryAllocateInfo alloc_info = {
++	    .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++	    .pNext = &import_info,
++	    .allocationSize = native->size,
++	    .memoryTypeIndex = memory_type_index,
++	};
++
++	VkDeviceMemory memory = VK_NULL_HANDLE;
++	ret = vk->vkAllocateMemory(vk->device, &alloc_info, NULL, &memory);
++	if (ret != VK_SUCCESS) {
++		VK_ERROR(vk, "vkAllocateMemory (import): %s", vk_result_string(ret));
++		vk->vkDestroyBuffer(vk->device, buffer, NULL);
++		return ret;
++	}
++	// Vulkan owns the fd now.
++	native->handle = XRT_GRAPHICS_BUFFER_HANDLE_INVALID;
++
++	ret = vk->vkBindBufferMemory(vk->device, buffer, memory, 0);
++	if (ret != VK_SUCCESS) {
++		VK_ERROR(vk, "vkBindBufferMemory: %s", vk_result_string(ret));
++		vk->vkFreeMemory(vk->device, memory, NULL);
++		vk->vkDestroyBuffer(vk->device, buffer, NULL);
++		return ret;
++	}
++
++	*out_buffer = buffer;
++	*out_mem = memory;
++	return VK_SUCCESS;
++}
++
++//! Copy all layers of the local image into the shared memory, recorded into the release command buffer.
++static void
++record_staged_copy(struct vk_bundle *vk,
++                   VkCommandBuffer cmd,
++                   const struct xrt_swapchain_create_info *info,
++                   const struct xrt_image_native *native,
++                   VkImage image,
++                   VkBuffer buffer,
++                   VkAccessFlags app_access,
++                   VkImageLayout app_layout)
++{
++	uint32_t texel = staged_texel_size((VkFormat)info->format);
++
++	VkImageMemoryBarrier to_src = {
++	    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
++	    .srcAccessMask = app_access,
++	    .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
++	    .oldLayout = app_layout,
++	    .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++	    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++	    .image = image,
++	    .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS},
++	};
++	vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0,
++	                         NULL, 1, &to_src);
++
++	VkBufferImageCopy regions[XRT_MAX_SWAPCHAIN_IMAGES * 8];
++	uint32_t region_count = 0;
++	for (uint32_t layer = 0; layer < info->array_size && region_count < ARRAY_SIZE(regions); layer++) {
++		regions[region_count++] = (VkBufferImageCopy){
++		    .bufferOffset = layer * native->linear_layer_pitch,
++		    .bufferRowLength = (uint32_t)(native->linear_row_pitch / texel),
++		    .bufferImageHeight = 0,
++		    .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1},
++		    .imageOffset = {0, 0, 0},
++		    .imageExtent = {info->width, info->height, 1},
++		};
++	}
++	vk->vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, region_count, regions);
++
++	// Hand the written memory to the compositor (external queue family).
++	VkBufferMemoryBarrier release = {
++	    .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
++	    .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
++	    .dstAccessMask = 0,
++	    .srcQueueFamilyIndex = vk->main_queue->family_index,
++	    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
++	    .buffer = buffer,
++	    .offset = 0,
++	    .size = VK_WHOLE_SIZE,
++	};
++	vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 1,
++	                         &release, 0, NULL);
++}
++
+ static xrt_result_t
+ client_vk_swapchain_create(struct xrt_compositor *xc,
+                            const struct xrt_swapchain_create_info *info,
+@@ -683,8 +948,26 @@ client_vk_swapchain_create(struct xrt_compositor *xc,
+ 	sc->c = c;
+ 	sc->xscn = xscn;
+ 
++	sc->staged = should_stage(vk, &xinfo, &xscn->images[0]);
++	if (sc->staged) {
++		VK_INFO(vk,
++		        "Cross-GPU array swapchain %ux%u x%u: rendering locally, copying layers out "
++		        "(row pitch %" PRIu64 ", layer pitch %" PRIu64 ")",
++		        xinfo.width, xinfo.height, xinfo.array_size, xscn->images[0].linear_row_pitch,
++		        xscn->images[0].linear_layer_pitch);
++	}
++
+ 	for (uint32_t i = 0; i < xsc->image_count; i++) {
+-		ret = vk_create_image_from_native(vk, &xinfo, &xscn->images[i], &sc->base.images[i], &sc->mems[i]);
++		if (sc->staged) {
++			ret = create_staged_image(vk, &xinfo, &sc->base.images[i], &sc->mems[i]);
++			if (ret == VK_SUCCESS) {
++				ret = import_staging_buffer(vk, &xscn->images[i], &sc->staging_buffers[i],
++				                            &sc->staging_mems[i]);
++			}
++		} else {
++			ret = vk_create_image_from_native(vk, &xinfo, &xscn->images[i], &sc->base.images[i],
++			                                  &sc->mems[i]);
++		}
+ 
+ 		if (ret != VK_SUCCESS) {
+ 			return XRT_ERROR_VULKAN;
+@@ -757,17 +1040,23 @@ client_vk_swapchain_create(struct xrt_compositor *xc,
+ 		    1,                                  // imageMemoryBarrierCount
+ 		    &acquire);                          // pImageMemoryBarriers
+ 
+-		vk->vkCmdPipelineBarrier(                 //
+-		    sc->release[i],                       // commandBuffer
+-		    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,   // srcStageMask
+-		    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, // dstStageMask
+-		    0,                                    // dependencyFlags
+-		    0,                                    // memoryBarrierCount
+-		    NULL,                                 // pMemoryBarriers
+-		    0,                                    // bufferMemoryBarrierCount
+-		    NULL,                                 // pBufferMemoryBarriers
+-		    1,                                    // imageMemoryBarrierCount
+-		    &release);                            // pImageMemoryBarriers
++		if (sc->staged) {
++			// The image stays with the app, its layers go out through the shared buffer.
++			record_staged_copy(vk, sc->release[i], &xinfo, &xscn->images[i], sc->base.images[i],
++			                   sc->staging_buffers[i], barrier_access_mask, barrier_optimal_layout);
++		} else {
++			vk->vkCmdPipelineBarrier(                 //
++			    sc->release[i],                       // commandBuffer
++			    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,   // srcStageMask
++			    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, // dstStageMask
++			    0,                                    // dependencyFlags
++			    0,                                    // memoryBarrierCount
++			    NULL,                                 // pMemoryBarriers
++			    0,                                    // bufferMemoryBarrierCount
++			    NULL,                                 // pBufferMemoryBarriers
++			    1,                                    // imageMemoryBarrierCount
++			    &release);                            // pImageMemoryBarriers
++		}
+ 
+ 		ret = vk->vkEndCommandBuffer(sc->acquire[i]);
+ 		if (ret != VK_SUCCESS) {
+diff --git a/src/xrt/compositor/client/comp_vk_client.h b/src/xrt/compositor/client/comp_vk_client.h
+index 05d3982..e7b9133 100644
+--- a/src/xrt/compositor/client/comp_vk_client.h
++++ b/src/xrt/compositor/client/comp_vk_client.h
+@@ -49,6 +49,15 @@ struct client_vk_swapchain
+ 	// Memory
+ 	VkDeviceMemory mems[XRT_MAX_SWAPCHAIN_IMAGES];
+ 
++	/*!
++	 * Cross-GPU array swapchain: the images above are local to the app's
++	 * GPU, the release command buffers copy each layer into the shared
++	 * (linear, compositor GPU) memory, imported here as buffers.
++	 */
++	bool staged;
++	VkBuffer staging_buffers[XRT_MAX_SWAPCHAIN_IMAGES];
++	VkDeviceMemory staging_mems[XRT_MAX_SWAPCHAIN_IMAGES];
++
+ 	// Prerecorded swapchain image ownership/layout transition barriers
+ 	VkCommandBuffer acquire[XRT_MAX_SWAPCHAIN_IMAGES];
+ 	VkCommandBuffer release[XRT_MAX_SWAPCHAIN_IMAGES];
+diff --git a/src/xrt/compositor/util/comp_scratch.c b/src/xrt/compositor/util/comp_scratch.c
+index 75809e2..9bb29e0 100644
+--- a/src/xrt/compositor/util/comp_scratch.c
++++ b/src/xrt/compositor/util/comp_scratch.c
+@@ -243,6 +243,8 @@ tmp_take(struct tmp *t,
+ 		native_images[i].size = t->vkic.images[i].size;
+ 		native_images[i].use_dedicated_allocation = t->vkic.images[i].use_dedicated_allocation;
+ 		native_images[i].is_linear = t->vkic.images[i].is_linear;
++		native_images[i].linear_row_pitch = t->vkic.images[i].linear_row_pitch;
++		native_images[i].linear_layer_pitch = t->vkic.images[i].linear_layer_pitch;
+ 		native_images[i].handle = t->handles[i]; // Move
+ 
+ 		t->srgb_views[i] = VK_NULL_HANDLE;
+diff --git a/src/xrt/compositor/util/comp_swapchain.c b/src/xrt/compositor/util/comp_swapchain.c
+index 0c03749..fa1f4fe 100644
+--- a/src/xrt/compositor/util/comp_swapchain.c
++++ b/src/xrt/compositor/util/comp_swapchain.c
+@@ -540,6 +540,8 @@ comp_swapchain_create_init(struct comp_swapchain *sc,
+ 		sc->base.images[i].size = sc->vkic.images[i].size;
+ 		sc->base.images[i].use_dedicated_allocation = sc->vkic.images[i].use_dedicated_allocation;
+ 		sc->base.images[i].is_linear = sc->vkic.images[i].is_linear;
++		sc->base.images[i].linear_row_pitch = sc->vkic.images[i].linear_row_pitch;
++		sc->base.images[i].linear_layer_pitch = sc->vkic.images[i].linear_layer_pitch;
+ 	}
+ 
+ 	xrt_result_t res = do_post_create_vulkan_setup(vk, info, sc);
+diff --git a/src/xrt/include/xrt/xrt_compositor.h b/src/xrt/include/xrt/xrt_compositor.h
+index db0fca1..d0d00e3 100644
+--- a/src/xrt/include/xrt/xrt_compositor.h
++++ b/src/xrt/include/xrt/xrt_compositor.h
+@@ -2186,6 +2186,15 @@ struct xrt_image_native
+ 	 */
+ 	bool is_linear;
+ 
++	/*!
++	 * For linear images: distance in bytes between rows, and between array
++	 * layers (0 for single layer images), layer 0 starts at offset 0. A
++	 * client on another GPU whose driver lays out linear arrays differently
++	 * uses these to write the layers into the memory itself.
++	 */
++	uint64_t linear_row_pitch;
++	uint64_t linear_layer_pitch;
++
+ 	/*!
+ 	 * Is the native buffer handle a DXGI handle?
+ 	 *
+diff --git a/src/xrt/ipc/client/ipc_client_compositor.c b/src/xrt/ipc/client/ipc_client_compositor.c
+index b84c843..bc870c6 100644
+--- a/src/xrt/ipc/client/ipc_client_compositor.c
++++ b/src/xrt/ipc/client/ipc_client_compositor.c
+@@ -280,6 +280,8 @@ swapchain_server_create(struct ipc_client_compositor *icc,
+ 	uint64_t size;
+ 	bool use_dedicated_allocation;
+ 	bool is_linear;
++	uint64_t linear_row_pitch;
++	uint64_t linear_layer_pitch;
+ 
+ 	xret = ipc_call_swapchain_create( //
+ 	    icc->ipc_c,                   // connection
+@@ -289,6 +291,8 @@ swapchain_server_create(struct ipc_client_compositor *icc,
+ 	    &size,                        // out
+ 	    &use_dedicated_allocation,    // out
+ 	    &is_linear,                   // out
++	    &linear_row_pitch,            // out
++	    &linear_layer_pitch,          // out
+ 	    remote_handles,               // handles
+ 	    XRT_MAX_SWAPCHAIN_IMAGES);    // handles
+ 	if (xret == XRT_ERROR_SWAPCHAIN_FLAG_VALID_BUT_UNSUPPORTED) {
+@@ -314,6 +318,8 @@ swapchain_server_create(struct ipc_client_compositor *icc,
+ 		ics->base.images[i].size = size;
+ 		ics->base.images[i].use_dedicated_allocation = use_dedicated_allocation;
+ 		ics->base.images[i].is_linear = is_linear;
++		ics->base.images[i].linear_row_pitch = linear_row_pitch;
++		ics->base.images[i].linear_layer_pitch = linear_layer_pitch;
+ 	}
+ 
+ 	*out_xsc = &ics->base.base;
+diff --git a/src/xrt/ipc/server/ipc_server_handler.c b/src/xrt/ipc/server/ipc_server_handler.c
+index 9a947b9..aba614e 100644
+--- a/src/xrt/ipc/server/ipc_server_handler.c
++++ b/src/xrt/ipc/server/ipc_server_handler.c
+@@ -1666,6 +1666,8 @@ ipc_handle_swapchain_create(volatile struct ipc_client_state *ics,
+                             uint64_t *out_size,
+                             bool *out_use_dedicated_allocation,
+                             bool *out_is_linear,
++                            uint64_t *out_linear_row_pitch,
++                            uint64_t *out_linear_layer_pitch,
+                             uint32_t max_handle_capacity,
+                             xrt_graphics_buffer_handle_t *out_handles,
+                             uint32_t *out_handle_count)
+@@ -1717,6 +1719,8 @@ ipc_handle_swapchain_create(volatile struct ipc_client_state *ics,
+ 	*out_size = xscn->images[0].size;
+ 	*out_use_dedicated_allocation = xscn->images[0].use_dedicated_allocation;
+ 	*out_is_linear = xscn->images[0].is_linear;
++	*out_linear_row_pitch = xscn->images[0].linear_row_pitch;
++	*out_linear_layer_pitch = xscn->images[0].linear_layer_pitch;
+ 	*out_id = index;
+ 	*out_image_count = xsc->image_count;
+ 
+diff --git a/src/xrt/ipc/shared/proto/50-swapchain.json b/src/xrt/ipc/shared/proto/50-swapchain.json
+index 24d05bb..9599caa 100644
+--- a/src/xrt/ipc/shared/proto/50-swapchain.json
++++ b/src/xrt/ipc/shared/proto/50-swapchain.json
+@@ -19,7 +19,9 @@
+ 			{"name": "image_count", "type": "uint32_t"},
+ 			{"name": "size", "type": "uint64_t"},
+ 			{"name": "use_dedicated_allocation", "type": "bool"},
+-			{"name": "is_linear", "type": "bool"}
++			{"name": "is_linear", "type": "bool"},
++			{"name": "linear_row_pitch", "type": "uint64_t"},
++			{"name": "linear_layer_pitch", "type": "uint64_t"}
+ 		],
+ 		"out_handles": {"type": "xrt_graphics_buffer_handle_t"}
+ 	},
+-- 
+2.56.1
+

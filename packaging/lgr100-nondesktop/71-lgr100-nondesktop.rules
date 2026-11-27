@@ -1,0 +1,2 @@
+# LG 360 VR (R100): mark its display as non-desktop (see lgr100-nondesktop).
+ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", RUN+="/usr/lib/lgr100-nondesktop/lgr100-nondesktop"

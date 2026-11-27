@@ -1,0 +1,21 @@
+# Only the packaging and tools live in this repo; everything else in this
+# directory (other checkouts, downloads, logs) is ignored.
+/*
+!/.gitignore
+!/README.md
+!/packaging/
+!/tools/
+
+# Build output
+*.pkg.tar.zst
+*.tar.bz2
+makepkg.log
+/packaging/*/src/
+/packaging/*/pkg/
+/packaging/openhmd-lgr100/openhmd/
+__pycache__/
+drm-lease-v1-client-protocol.h
+drm-lease-v1-protocol.c
+/packaging/lgr100-nondesktop/lgr100-keepalive
+/tools/lgr100-keepalive
+/tools/xr_array_test

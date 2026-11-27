@@ -1,0 +1,37 @@
+LG 360 VR (R100) on Linux: display handling
+===========================================
+
+The headset's display is marked non-desktop so GNOME leaves it alone and
+Monado can lease it (71-lgr100-nondesktop.rules). Its controller resets the
+display path when no video arrives and gives up for good if video doesn't
+return within ~2-4 s. So something must always send video to it:
+
+- lgr100-keepalive.service (user, starts with the graphical session): leases
+  the connector and sends a black picture whenever Monado isn't running,
+  including right after the headset is plugged in.
+- monado.service (user, socket-activated: starts when an OpenXR app
+  connects): the drop-in monado.service.d/lgr100.conf keeps it rendering
+  while idle and lets it recover a lost display. lgr100-keepalive steps
+  aside while a monado-service process exists: it keeps the display until
+  Monado logs "Requesting connector" (or 5 s pass), then disconnects from
+  the compositor. Leases are always given back in this order: destroy the
+  lease, wait for the compositor (roundtrip), then close the leased fd.
+  Closing the fd first makes mutter 51's revoke fail and crashes GNOME
+  Shell. A process killed while holding a lease can still trigger that.
+- lgr100-replug.service: a replug restarts a running Monado so it
+  reconnects to the headset (73-lgr100-replug.rules).
+
+Setup (once):
+    systemctl --user daemon-reload
+    systemctl --user enable --now lgr100-keepalive.service monado.socket
+
+Use:
+    start a VR app (Monado starts by itself), or
+    systemctl --user start monado.service
+    systemctl --user stop monado.service      (keepalive takes over)
+
+If the headset's display is gone (DP connector "disconnected"): unplug the
+headset, wait a few seconds and plug it back in while lgr100-keepalive runs.
+
+Machine-specific settings: /etc/lgr100/lgr100.conf, /etc/lgr100/monado.env
+Logs: journalctl --user -u lgr100-keepalive -u monado

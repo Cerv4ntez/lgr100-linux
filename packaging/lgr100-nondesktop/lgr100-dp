@@ -1,0 +1,33 @@
+#!/bin/sh
+# Re-run DisplayPort detection on all DP connectors when the LG 360 VR (R100)
+# is plugged in, in case the GPU missed the hot-plug interrupt. Uses amdgpu's
+# debugfs trigger_hotplug, which reads the real HPD line (forcing a connector on
+# via sysfs is useless on amdgpu: it creates a virtual, non-transmitting sink).
+# When the headset is found, 71-lgr100-nondesktop.rules applies the EDID override.
+
+DEBUGFS=/sys/kernel/debug/dri
+TRIES=${LGR100_DP_TRIES:-10}
+
+log() { logger -t lgr100-dp "$*"; echo "lgr100-dp: $*" >&2; }
+
+[ -d "$DEBUGFS" ] || mount -t debugfs none /sys/kernel/debug 2>/dev/null
+
+i=0
+while [ $i -lt "$TRIES" ]; do
+    i=$((i + 1))
+    for c in /sys/class/drm/card*-DP-*; do
+        [ "$(cat "$c/status")" = disconnected ] || continue
+        conn=${c##*/}; conn=${conn#card*-}
+        for d in "$DEBUGFS"/*/"$conn"/trigger_hotplug; do
+            [ -e "$d" ] && echo 1 > "$d" 2>/dev/null
+            break
+        done
+        if [ "$(cat "$c/status")" = connected ]; then
+            log "${c##*/} came up after re-detection (attempt $i)"
+            exit 0
+        fi
+    done
+    sleep 1
+done
+log "no new DP connection after $TRIES attempts (no HPD from the port?)"
+exit 0

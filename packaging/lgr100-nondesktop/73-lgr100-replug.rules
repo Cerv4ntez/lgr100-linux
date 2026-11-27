@@ -1,0 +1,4 @@
+# LG 360 VR (R100): when it is (re)plugged, restart a running Monado so it
+# reconnects to the headset (lgr100-replug.service, a systemd user unit).
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1004", ATTR{idProduct}=="6374", \
+    TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="lgr100-replug.service"
