@@ -7,9 +7,13 @@
 // grid lines come out slanted or broken.
 //
 // build: cc -O2 -o xr_array_test xr_array_test.c -lopenxr_loader -lvulkan
-// usage: xr_array_test [seconds, default 30] [single]
+// usage: xr_array_test [seconds, default 30] [single|array] [grid|orient]
 //   single: two swapchains with arraySize 1 (one per eye) instead of one
 //   with arraySize 2, same pattern, for comparison.
+//   orient: the same image in both eyes: a big "F" in the centre (shows any
+//   mirroring/rotation), red top-left, green top-right, blue bottom-left
+//   corner squares, and a crosshair with rings in the centre that should
+//   fuse into one with both eyes open.
 
 #define XR_USE_GRAPHICS_API_VULKAN
 #include <vulkan/vulkan.h>
@@ -65,6 +69,7 @@ main(int argc, char **argv)
 {
 	double duration = argc > 1 ? atof(argv[1]) : 30.0;
 	int single = argc > 2 && strcmp(argv[2], "single") == 0;
+	int orient = argc > 3 && strcmp(argv[3], "orient") == 0;
 
 	// Instance
 	const char *exts[] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
@@ -234,10 +239,42 @@ main(int argc, char **argv)
 	for (uint32_t l = 0; l < 2; l++) {
 		for (uint32_t y = 0; y < H; y++) {
 			for (uint32_t x = 0; x < W; x++) {
-				uint8_t r = l ? 120 : 10, g = 10, b = l ? 10 : 120;
-				int line = (x % 64) < 3 || (y % 64) < 3 || (abs((int)x - (int)y) < 3);
-				if (line) {
-					r = g = b = 255;
+				uint8_t r, g, b;
+				if (!orient) {
+					r = l ? 120 : 10, g = 10, b = l ? 10 : 120;
+					int line = (x % 64) < 3 || (y % 64) < 3 || (abs((int)x - (int)y) < 3);
+					if (line) {
+						r = g = b = 255;
+					}
+				} else {
+					int cx = (int)W / 2, cy = (int)H / 2, dx = (int)x - cx, dy = (int)y - cy;
+					int u = (int)(H / 16); // unit size for the F and corners
+					r = g = b = 40;
+					// rings every 2 units, crosshair
+					int d2 = dx * dx + dy * dy, ring = (int)(__builtin_sqrt((double)d2)) % (2 * u);
+					if (ring < 2) {
+						r = g = b = 110;
+					}
+					if (abs(dx) < 2 || abs(dy) < 2) {
+						r = g = b = 255;
+					}
+					// "F" left of the centre: stem + top bar + middle bar (yellow)
+					int fx = (int)x - (cx - 5 * u), fy = (int)y - (cy - 3 * u);
+					int in_f = (fx >= 0 && fx < u && fy >= 0 && fy < 6 * u) ||     // stem
+					           (fx >= 0 && fx < 3 * u && fy >= 0 && fy < u) ||     // top bar
+					           (fx >= 0 && fx < 2 * u && fy >= 5 * u / 2 && fy < 7 * u / 2); // middle
+					if (in_f) {
+						r = 230, g = 200, b = 0;
+					}
+					// corners
+					int c = 2 * u;
+					if (x < (uint32_t)c && y < (uint32_t)c) {
+						r = 220, g = 0, b = 0;
+					} else if (x >= W - c && y < (uint32_t)c) {
+						r = 0, g = 200, b = 0;
+					} else if (x < (uint32_t)c && y >= H - c) {
+						r = 0, g = 60, b = 255;
+					}
 				}
 				uint8_t *p = px + l * layer_bytes + ((size_t)y * W + x) * 4;
 				p[0] = bgra ? b : r;
@@ -343,9 +380,14 @@ main(int argc, char **argv)
 		uint32_t nv = 0;
 		XR_CK(xrLocateViews(sess, &vli, &vs, 2, &nv, views));
 		if (frames == 0) {
-			printf("view state flags 0x%llx, left fov %.2f/%.2f/%.2f/%.2f, orientation w %.3f\n",
-			       (unsigned long long)vs.viewStateFlags, views[0].fov.angleLeft, views[0].fov.angleRight,
-			       views[0].fov.angleUp, views[0].fov.angleDown, views[0].pose.orientation.w);
+			printf("view state flags 0x%llx\n", (unsigned long long)vs.viewStateFlags);
+			for (uint32_t e = 0; e < 2; e++) {
+				printf("  eye %u: fov L %.3f R %.3f U %.3f D %.3f, pos %.4f %.4f %.4f, rot %.3f %.3f %.3f %.3f\n",
+				       e, views[e].fov.angleLeft, views[e].fov.angleRight, views[e].fov.angleUp,
+				       views[e].fov.angleDown, views[e].pose.position.x, views[e].pose.position.y,
+				       views[e].pose.position.z, views[e].pose.orientation.x, views[e].pose.orientation.y,
+				       views[e].pose.orientation.z, views[e].pose.orientation.w);
+			}
 		}
 
 		for (uint32_t k = 0; k < nsc; k++) {
