@@ -21,6 +21,8 @@ Related repositories:
   (a hub carries no video). It shows up as 1440x960, each eye gets a
   720x960 half rotated by 90 degrees.
 - The panels stay dark until the host sends `VR App Start` over HID.
+- The headset has one key. With monado-lgr100 it recenters the view: the
+  direction you face becomes forward (heading only, the horizon stays level).
 - The headset's controller resets its display path every so often while
   running, and gives up for good if no video arrives within ~2-4 s after
   that. Something must therefore always send video: `lgr100-keepalive`
