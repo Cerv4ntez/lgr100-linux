@@ -282,8 +282,11 @@ draw_depth(struct canvas *c, double scale)
 		}
 		double x0 = cx_of(c, a - half_w), x1 = cx_of(c, a + half_w);
 		rect(c, x0, cy_of(c, 0.20), x1, cy_of(c, -0.15), WHITE);
-		// label at the post's distance too, so it fuses with it
-		text_px(c, cx_of(c, a), cy_of(c, -0.20), scale, posts[i].label, YELLOW);
+		// label at the post's distance too, so it fuses with it; the
+		// infinity label goes above its post, where the near posts' labels
+		// (shifted sideways by their depth) can't run into it
+		double ly = posts[i].dist == 0.0 ? 0.24 : -0.20;
+		text_px(c, cx_of(c, a), cy_of(c, ly), scale, posts[i].label, YELLOW);
 	}
 	// horizon line at infinity in both eyes as a reference
 	hline(c, -0.26, -0.45, 0.45, 2, GREY);
