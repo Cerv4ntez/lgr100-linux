@@ -1,7 +1,7 @@
 From d190757473a22025d15e35e4efd77c8575ea9397 Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 11:09:25 +0100
-Subject: [PATCH 10/10] d/ohmd: recenter the LGR100's heading with the key on
+Subject: [PATCH 10/13] d/ohmd: recenter the LGR100's heading with the key on
  the headset
 
 The R100 has one key (firmware INPUT_EVENT_KEY1, OpenHMD control 0);

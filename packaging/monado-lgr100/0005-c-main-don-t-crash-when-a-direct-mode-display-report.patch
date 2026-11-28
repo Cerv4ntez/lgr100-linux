@@ -1,7 +1,7 @@
 From 1c418e9e7cf2fa8c5a89e378bd0b9fd293bfb686 Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 09:46:28 +0100
-Subject: [PATCH 05/10] c/main: don't crash when a direct mode display reports
+Subject: [PATCH 05/13] c/main: don't crash when a direct mode display reports
  no modes
 
 Retry the mode query for up to a second (a display that was just leased

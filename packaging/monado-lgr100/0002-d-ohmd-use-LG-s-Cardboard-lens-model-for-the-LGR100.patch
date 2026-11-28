@@ -1,7 +1,7 @@
 From d8ee93fe7b26632ae287a48cfa695f51822876bb Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 08:45:41 +0100
-Subject: [PATCH 02/10] d/ohmd: use LG's Cardboard lens model for the LGR100
+Subject: [PATCH 02/13] d/ohmd: use LG's Cardboard lens model for the LGR100
 
 Take the lens data from LG's own viewer profile (current_device_params in
 the LG 360 VR Manager app): screen to lens 34 mm, distortion k1 = 0.34,

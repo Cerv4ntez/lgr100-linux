@@ -1,7 +1,7 @@
 From 2df074f808edff03101687504b06d8d01e154697 Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 09:54:15 +0100
-Subject: [PATCH 07/10] c/main: re-lease at once when a recovered display
+Subject: [PATCH 07/13] c/main: re-lease at once when a recovered display
  reports no modes
 
 The first lease after the display comes back can be stale and report no

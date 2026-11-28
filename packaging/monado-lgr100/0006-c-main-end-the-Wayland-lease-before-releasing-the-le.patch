@@ -1,7 +1,7 @@
 From 90010e2e7d82120f9baaaef27675d440f9d7656c Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 09:49:45 +0100
-Subject: [PATCH 06/10] c/main: end the Wayland lease before releasing the
+Subject: [PATCH 06/13] c/main: end the Wayland lease before releasing the
  leased display
 
 vkReleaseDisplayEXT closes the leased fd, which ends the lease in the

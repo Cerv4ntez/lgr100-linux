@@ -1,7 +1,7 @@
 From 9028eb561e75fa457942d0509b13eb87f8b64a8c Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 10:09:47 +0100
-Subject: [PATCH 08/10] c/main: linear swapchain images for clients on another
+Subject: [PATCH 08/13] c/main: linear swapchain images for clients on another
  GPU
 
 Swapchain images are allocated on the compositor's GPU with optimal

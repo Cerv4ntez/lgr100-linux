@@ -1,5 +1,20 @@
+# Realtime priority for the compositor: with CAP_SYS_NICE monado-service gets
+# a realtime-priority GPU queue and SCHED_FIFO threads, so its frames aren't
+# held up by other work on the same GPU (desktop rendering, the app). pacman
+# drops file capabilities when it replaces the binary, so set it again on
+# every upgrade.
+_set_caps() {
+    setcap cap_sys_nice=eip usr/bin/monado-service ||
+        printf '%s\n' 'warning: could not set CAP_SYS_NICE on /usr/bin/monado-service (expect missed frames)'
+}
+
 post_install() {
+    _set_caps
     printf '%s\n' 'To make Monado the default OpenXR runtime, create a symlink to'
     printf '%s\n' '/usr/share/openxr/1/openxr_monado.json at /etc/xdg/openxr/1/active_runtime.json'
     printf '%s\n' 'note: this can be locally overriden with ~/.config/openxr/1/active_runtime.json'
+}
+
+post_upgrade() {
+    _set_caps
 }

@@ -1,0 +1,464 @@
+From 4b332b5e88a00cba606a68d5ca28c10a8665143c Mon Sep 17 00:00:00 2001
+From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 12:25:26 +0100
+Subject: [PATCH 12/13] c/client: cross-GPU clients render locally (Vulkan and
+ GL), depth stays local
+
+Extend the cross-GPU array swapchain handling to all swapchains of a
+client on another GPU (new cross_gpu flag on xrt_image_native, sent over
+IPC):
+
+- Colour, single layer too: the app renders to a local image and the
+  release copies it into the shared linear memory. Rendering stays in
+  the app GPU's own memory instead of going over the bus into the
+  compositor GPU's memory.
+- Depth/stencil: local image only. The compositor never reads depth
+  images (the layer shader carries the index but doesn't sample it), so
+  nothing needs to cross.
+- GL (memory object swapchains): same, with local textures; colour layers
+  are copied with glCopyImageSubData into one linear 2D texture per layer
+  imported from the shared memory at the compositor's layer offsets.
+  Only done when the compositor's row pitch is the one single layer linear
+  textures get (256 byte aligned), otherwise warn.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../client/comp_gl_memobj_swapchain.c         | 147 +++++++++++++++++-
+ .../client/comp_gl_memobj_swapchain.h         |  15 ++
+ src/xrt/compositor/client/comp_vk_client.c    |  65 +++++---
+ src/xrt/compositor/client/comp_vk_client.h    |   3 +-
+ src/xrt/compositor/util/comp_swapchain.c      |   1 +
+ src/xrt/include/xrt/xrt_compositor.h          |   8 +
+ src/xrt/ipc/client/ipc_client_compositor.c    |   3 +
+ src/xrt/ipc/server/ipc_server_handler.c       |   2 +
+ src/xrt/ipc/shared/proto/50-swapchain.json    |   3 +-
+ 9 files changed, 222 insertions(+), 25 deletions(-)
+
+diff --git a/src/xrt/compositor/client/comp_gl_memobj_swapchain.c b/src/xrt/compositor/client/comp_gl_memobj_swapchain.c
+index 17fb2a146..203514c46 100644
+--- a/src/xrt/compositor/client/comp_gl_memobj_swapchain.c
++++ b/src/xrt/compositor/client/comp_gl_memobj_swapchain.c
+@@ -16,6 +16,9 @@
+ #include <xrt/xrt_handles.h>
+ 
+ #include "util/u_misc.h"
++#include "util/u_logging.h"
++
++#include <inttypes.h>
+ 
+ #include "ogl/ogl_api.h"
+ #include "ogl/ogl_helpers.h"
+@@ -54,7 +57,14 @@ client_gl_memobj_swapchain_destroy(struct xrt_swapchain *xsc)
+ 	if (image_count > 0) {
+ 		if (xret == XRT_SUCCESS) {
+ 			glDeleteTextures(image_count, &sc->base.base.images[0]);
+-			glDeleteMemoryObjectsEXT(image_count, &sc->memory[0]);
++			if (sc->staged) {
++				for (uint32_t i = 0; i < image_count; i++) {
++					glDeleteTextures(sc->layer_count, &sc->shadow[i][0]);
++				}
++			}
++			if (!sc->local_only) {
++				glDeleteMemoryObjectsEXT(image_count, &sc->memory[0]);
++			}
+ 		}
+ 
+ 		U_ZERO_ARRAY(sc->base.base.images);
+@@ -89,6 +99,74 @@ client_gl_memobj_swapchain_import(GLuint memory, size_t size, xrt_graphics_buffe
+ #endif
+ }
+ 
++/*
++ *
++ * Cross-GPU.
++ *
++ */
++
++static bool
++gl_format_is_depth(uint32_t format)
++{
++	switch (format) {
++	case GL_DEPTH_COMPONENT16:
++	case GL_DEPTH_COMPONENT32F:
++	case GL_DEPTH24_STENCIL8:
++	case GL_DEPTH32F_STENCIL8: return true;
++	default: return false;
++	}
++}
++
++//! Bytes per texel of the colour formats we can copy, 0 otherwise.
++static uint32_t
++gl_staged_texel_size(uint32_t format)
++{
++	switch (format) {
++	case GL_SRGB8_ALPHA8:
++	case GL_RGBA8:
++	case GL_RGB10_A2: return 4;
++	case GL_RGBA16:
++	case GL_RGBA16F: return 8;
++	default: return 0;
++	}
++}
++
++static void
++create_local_texture(GLuint tex_target, const struct xrt_swapchain_create_info *info, GLuint tex)
++{
++	glBindTexture(tex_target, tex);
++	if (info->array_size == 1) {
++		glTexStorage2D(tex_target, info->mip_count, (GLenum)info->format, info->width, info->height);
++	} else {
++		glTexStorage3D(tex_target, info->mip_count, (GLenum)info->format, info->width, info->height,
++		               info->array_size);
++	}
++}
++
++static xrt_result_t
++client_gl_memobj_swapchain_release_image(struct xrt_swapchain *xsc, uint32_t index)
++{
++	struct client_gl_memobj_swapchain *sc = client_gl_memobj_swapchain(xsc);
++	struct client_gl_compositor *c = sc->base.gl_compositor;
++
++	if (sc->staged) {
++		xrt_result_t xret = client_gl_compositor_context_begin(&c->base.base, CLIENT_GL_CONTEXT_REASON_OTHER);
++		if (xret == XRT_SUCCESS) {
++			const struct xrt_swapchain_gl *xscgl = &sc->base.base;
++			for (uint32_t l = 0; l < sc->layer_count; l++) {
++				glCopyImageSubData(xscgl->images[index], sc->base.tex_target, 0, 0, 0, (GLint)l, //
++				                   sc->shadow[index][l], GL_TEXTURE_2D, 0, 0, 0, 0,             //
++				                   (GLsizei)sc->width, (GLsizei)sc->height, 1);
++			}
++			glFlush();
++			client_gl_compositor_context_end(&c->base.base, CLIENT_GL_CONTEXT_REASON_OTHER);
++		}
++	}
++
++	// Pipe down call into native swapchain.
++	return xrt_swapchain_release_image(&sc->base.xscn->base, index);
++}
++
+ struct xrt_swapchain *
+ client_gl_memobj_swapchain_create(struct xrt_compositor *xc,
+                                   const struct xrt_swapchain_create_info *info,
+@@ -121,8 +199,75 @@ client_gl_memobj_swapchain_create(struct xrt_compositor *xc,
+ 	struct xrt_swapchain_gl *xscgl = &sc->base.base;
+ 	glGenTextures(native_xsc->image_count, xscgl->images);
+ 
++	/*
++	 * Client on another GPU than the compositor: render to local textures.
++	 * Colour layers get copied into the shared linear memory through one
++	 * linear 2D texture per layer; the driver picks that texture's row
++	 * pitch itself, so only go ahead if the compositor's pitch is the one
++	 * single layer linear textures get (row bytes aligned to 256, the
++	 * same on the AMD drivers we know).
++	 */
++	const struct xrt_image_native *n0 = &xscn->images[0];
++	if (n0->cross_gpu) {
++		uint32_t texel = gl_staged_texel_size(info->format);
++		uint64_t expect_pitch = ((uint64_t)info->width * texel + 255) & ~(uint64_t)255;
++		if (gl_format_is_depth(info->format)) {
++			sc->local_only = true;
++		} else if (n0->is_linear && texel != 0 && info->mip_count == 1 && info->face_count == 1 &&
++		           info->array_size <= CLIENT_GL_MAX_STAGED_LAYERS && n0->linear_row_pitch == expect_pitch &&
++		           (info->array_size == 1 || n0->linear_layer_pitch != 0)) {
++			sc->staged = true;
++		} else {
++			U_LOG_W("Cross-GPU GL swapchain (format 0x%x, %u layers, row pitch %" PRIu64
++			        ") can't be copied, its image will likely be garbled",
++			        info->format, info->array_size, n0->linear_row_pitch);
++		}
++		if (sc->staged || sc->local_only) {
++			U_LOG_I("Cross-GPU GL swapchain %ux%u x%u (format 0x%x): rendering locally%s", info->width,
++			        info->height, info->array_size, info->format,
++			        sc->staged ? ", copying layers out" : ", not shared (compositor doesn't read it)");
++		}
++	}
++
++	if (sc->local_only) {
++		for (uint32_t i = 0; i < native_xsc->image_count; i++) {
++			create_local_texture(tex_target, info, xscgl->images[i]);
++		}
++		*out_cglsc = &sc->base;
++		return &sc->base.base.base;
++	}
++
++	if (sc->staged) {
++		sc->layer_count = info->array_size;
++		sc->width = info->width;
++		sc->height = info->height;
++		sc->base.base.base.release_image = client_gl_memobj_swapchain_release_image;
++	}
++
+ 	glCreateMemoryObjectsEXT(native_xsc->image_count, &sc->memory[0]);
+ 	for (uint32_t i = 0; i < native_xsc->image_count; i++) {
++		if (sc->staged) {
++			// Several textures at offsets in one memory object, so not a dedicated one.
++			GLint dedicated = GL_FALSE;
++			glMemoryObjectParameterivEXT(sc->memory[i], GL_DEDICATED_MEMORY_OBJECT_EXT, &dedicated);
++			if (!client_gl_memobj_swapchain_import(sc->memory[i], xscn->images[i].size,
++			                                       xscn->images[i].handle)) {
++				continue;
++			}
++			xscn->images[i].handle = XRT_GRAPHICS_BUFFER_HANDLE_INVALID;
++
++			create_local_texture(tex_target, info, xscgl->images[i]);
++
++			glGenTextures(sc->layer_count, &sc->shadow[i][0]);
++			for (uint32_t l = 0; l < sc->layer_count; l++) {
++				glBindTexture(GL_TEXTURE_2D, sc->shadow[i][l]);
++				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_TILING_EXT, GL_LINEAR_TILING_EXT);
++				glTexStorageMem2DEXT(GL_TEXTURE_2D, 1, (GLenum)info->format, info->width, info->height,
++				                     sc->memory[i], l * xscn->images[i].linear_layer_pitch);
++			}
++			continue;
++		}
++
+ 		glBindTexture(tex_target, xscgl->images[i]);
+ 
+ 		GLint dedicated = xscn->images[i].use_dedicated_allocation ? GL_TRUE : GL_FALSE;
+diff --git a/src/xrt/compositor/client/comp_gl_memobj_swapchain.h b/src/xrt/compositor/client/comp_gl_memobj_swapchain.h
+index 86e4ece36..717c68829 100644
+--- a/src/xrt/compositor/client/comp_gl_memobj_swapchain.h
++++ b/src/xrt/compositor/client/comp_gl_memobj_swapchain.h
+@@ -27,12 +27,27 @@ extern "C" {
+  * @ingroup comp_client
+  * @implements xrt_swapchain_gl
+  */
++#define CLIENT_GL_MAX_STAGED_LAYERS 16
++
+ struct client_gl_memobj_swapchain
+ {
+ 	struct client_gl_swapchain base;
+ 
+ 	// GLuint
+ 	unsigned int memory[XRT_MAX_SWAPCHAIN_IMAGES];
++
++	/*!
++	 * Cross-GPU (client on another GPU than the compositor): the app's
++	 * textures are local; for colour, each layer of the shared linear
++	 * memory is imported as its own linear 2D texture and the layers are
++	 * copied over on release. Depth stays local (never read by the
++	 * compositor).
++	 */
++	bool staged;
++	bool local_only;
++	uint32_t layer_count;
++	uint32_t width, height;
++	unsigned int shadow[XRT_MAX_SWAPCHAIN_IMAGES][CLIENT_GL_MAX_STAGED_LAYERS];
+ };
+ 
+ /*!
+diff --git a/src/xrt/compositor/client/comp_vk_client.c b/src/xrt/compositor/client/comp_vk_client.c
+index 59a7df13c..11fb06ad2 100644
+--- a/src/xrt/compositor/client/comp_vk_client.c
++++ b/src/xrt/compositor/client/comp_vk_client.c
+@@ -673,30 +673,46 @@ staged_texel_size(VkFormat format)
+ 	}
+ }
+ 
++enum staging_mode
++{
++	STAGING_NONE,  //!< Import the shared image directly.
++	STAGING_COPY,  //!< Render locally, copy all layers into the shared (linear) memory on release.
++	STAGING_LOCAL, //!< Render locally, nothing to copy: the compositor never reads it (depth).
++};
++
+ /*!
+- * Linear array images are laid out differently by different drivers, so a
+- * client on another GPU can't import them as images. It renders to a local
+- * image and copies each layer into the shared memory instead, which needs
+- * the pitches to be whole texels (and offsets 4 byte aligned).
++ * Clients on another GPU than the compositor render to local images: that
++ * keeps rendering in the app GPU's own memory, and linear array images are
++ * laid out differently by different drivers anyway, so importing them as
++ * images doesn't work. Colour gets copied into the shared memory at the
++ * compositor's pitches (whole texels, 4 byte aligned offsets needed); depth
++ * and stencil are never read by the compositor and stay local.
+  */
+-static bool
+-should_stage(struct vk_bundle *vk, const struct xrt_swapchain_create_info *info, const struct xrt_image_native *native)
++static enum staging_mode
++get_staging_mode(struct vk_bundle *vk, const struct xrt_swapchain_create_info *info, const struct xrt_image_native *native)
+ {
+-	if (!native->is_linear || info->array_size <= 1) {
+-		return false;
++	if (!native->cross_gpu) {
++		return STAGING_NONE;
++	}
++
++	VkImageAspectFlags aspect = vk_csci_get_barrier_aspect_mask((VkFormat)info->format);
++	if ((aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0) {
++		return STAGING_LOCAL;
+ 	}
+ 
+ 	uint32_t texel = staged_texel_size((VkFormat)info->format);
+-	if (texel == 0 || native->linear_row_pitch == 0 || native->linear_row_pitch % texel != 0 ||
+-	    native->linear_layer_pitch % texel != 0 || native->linear_layer_pitch % 4 != 0) {
++	if (!native->is_linear || texel == 0 || native->linear_row_pitch == 0 ||
++	    native->linear_row_pitch % texel != 0 || native->linear_layer_pitch % texel != 0 ||
++	    native->linear_layer_pitch % 4 != 0) {
+ 		VK_WARN(vk,
+-		        "Cross-GPU array swapchain (format %u, row pitch %" PRIu64 ", layer pitch %" PRIu64
++		        "Cross-GPU swapchain (format %u, %u mips, row pitch %" PRIu64 ", layer pitch %" PRIu64
+ 		        ") can't be copied, its image will likely be garbled",
+-		        (unsigned)info->format, native->linear_row_pitch, native->linear_layer_pitch);
+-		return false;
++		        (unsigned)info->format, info->mip_count, native->linear_row_pitch,
++		        native->linear_layer_pitch);
++		return STAGING_NONE;
+ 	}
+ 
+-	return true;
++	return STAGING_COPY;
+ }
+ 
+ //! Local (app GPU) image the app renders to, the layers get copied out on release.
+@@ -948,19 +964,22 @@ client_vk_swapchain_create(struct xrt_compositor *xc,
+ 	sc->c = c;
+ 	sc->xscn = xscn;
+ 
+-	sc->staged = should_stage(vk, &xinfo, &xscn->images[0]);
+-	if (sc->staged) {
++	enum staging_mode mode = get_staging_mode(vk, &xinfo, &xscn->images[0]);
++	sc->staged = mode == STAGING_COPY;
++	sc->local_only = mode == STAGING_LOCAL;
++	if (mode != STAGING_NONE) {
+ 		VK_INFO(vk,
+-		        "Cross-GPU array swapchain %ux%u x%u: rendering locally, copying layers out "
+-		        "(row pitch %" PRIu64 ", layer pitch %" PRIu64 ")",
+-		        xinfo.width, xinfo.height, xinfo.array_size, xscn->images[0].linear_row_pitch,
+-		        xscn->images[0].linear_layer_pitch);
++		        "Cross-GPU swapchain %ux%u x%u (format %u): rendering locally%s (row pitch %" PRIu64
++		        ", layer pitch %" PRIu64 ")",
++		        xinfo.width, xinfo.height, xinfo.array_size, (unsigned)xinfo.format,
++		        sc->staged ? ", copying layers out" : ", not shared (compositor doesn't read it)",
++		        xscn->images[0].linear_row_pitch, xscn->images[0].linear_layer_pitch);
+ 	}
+ 
+ 	for (uint32_t i = 0; i < xsc->image_count; i++) {
+-		if (sc->staged) {
++		if (sc->staged || sc->local_only) {
+ 			ret = create_staged_image(vk, &xinfo, &sc->base.images[i], &sc->mems[i]);
+-			if (ret == VK_SUCCESS) {
++			if (ret == VK_SUCCESS && sc->staged) {
+ 				ret = import_staging_buffer(vk, &xscn->images[i], &sc->staging_buffers[i],
+ 				                            &sc->staging_mems[i]);
+ 			}
+@@ -1044,6 +1063,8 @@ client_vk_swapchain_create(struct xrt_compositor *xc,
+ 			// The image stays with the app, its layers go out through the shared buffer.
+ 			record_staged_copy(vk, sc->release[i], &xinfo, &xscn->images[i], sc->base.images[i],
+ 			                   sc->staging_buffers[i], barrier_access_mask, barrier_optimal_layout);
++		} else if (sc->local_only) {
++			// Nothing leaves the app's GPU, nothing to hand over.
+ 		} else {
+ 			vk->vkCmdPipelineBarrier(                 //
+ 			    sc->release[i],                       // commandBuffer
+diff --git a/src/xrt/compositor/client/comp_vk_client.h b/src/xrt/compositor/client/comp_vk_client.h
+index e7b913391..c94b24cbf 100644
+--- a/src/xrt/compositor/client/comp_vk_client.h
++++ b/src/xrt/compositor/client/comp_vk_client.h
+@@ -54,7 +54,8 @@ struct client_vk_swapchain
+ 	 * GPU, the release command buffers copy each layer into the shared
+ 	 * (linear, compositor GPU) memory, imported here as buffers.
+ 	 */
+-	bool staged;
++	bool staged;      //!< Local images, layers copied into staging_buffers on release.
++	bool local_only;  //!< Local images, nothing copied (the compositor doesn't read them, e.g. depth).
+ 	VkBuffer staging_buffers[XRT_MAX_SWAPCHAIN_IMAGES];
+ 	VkDeviceMemory staging_mems[XRT_MAX_SWAPCHAIN_IMAGES];
+ 
+diff --git a/src/xrt/compositor/util/comp_swapchain.c b/src/xrt/compositor/util/comp_swapchain.c
+index fa1f4fe11..eb8b81ce3 100644
+--- a/src/xrt/compositor/util/comp_swapchain.c
++++ b/src/xrt/compositor/util/comp_swapchain.c
+@@ -542,6 +542,7 @@ comp_swapchain_create_init(struct comp_swapchain *sc,
+ 		sc->base.images[i].is_linear = sc->vkic.images[i].is_linear;
+ 		sc->base.images[i].linear_row_pitch = sc->vkic.images[i].linear_row_pitch;
+ 		sc->base.images[i].linear_layer_pitch = sc->vkic.images[i].linear_layer_pitch;
++		sc->base.images[i].cross_gpu = vk->linear_swapchain_images;
+ 	}
+ 
+ 	xrt_result_t res = do_post_create_vulkan_setup(vk, info, sc);
+diff --git a/src/xrt/include/xrt/xrt_compositor.h b/src/xrt/include/xrt/xrt_compositor.h
+index d0d00e3e9..04608bde1 100644
+--- a/src/xrt/include/xrt/xrt_compositor.h
++++ b/src/xrt/include/xrt/xrt_compositor.h
+@@ -2195,6 +2195,14 @@ struct xrt_image_native
+ 	uint64_t linear_row_pitch;
+ 	uint64_t linear_layer_pitch;
+ 
++	/*!
++	 * The client renders on a different GPU than the compositor. Clients
++	 * then render to local images and copy linear colour images in (see
++	 * @ref linear_row_pitch); images the compositor never reads (depth)
++	 * stay local.
++	 */
++	bool cross_gpu;
++
+ 	/*!
+ 	 * Is the native buffer handle a DXGI handle?
+ 	 *
+diff --git a/src/xrt/ipc/client/ipc_client_compositor.c b/src/xrt/ipc/client/ipc_client_compositor.c
+index bc870c6f6..cc39ca66e 100644
+--- a/src/xrt/ipc/client/ipc_client_compositor.c
++++ b/src/xrt/ipc/client/ipc_client_compositor.c
+@@ -282,6 +282,7 @@ swapchain_server_create(struct ipc_client_compositor *icc,
+ 	bool is_linear;
+ 	uint64_t linear_row_pitch;
+ 	uint64_t linear_layer_pitch;
++	bool cross_gpu;
+ 
+ 	xret = ipc_call_swapchain_create( //
+ 	    icc->ipc_c,                   // connection
+@@ -293,6 +294,7 @@ swapchain_server_create(struct ipc_client_compositor *icc,
+ 	    &is_linear,                   // out
+ 	    &linear_row_pitch,            // out
+ 	    &linear_layer_pitch,          // out
++	    &cross_gpu,                   // out
+ 	    remote_handles,               // handles
+ 	    XRT_MAX_SWAPCHAIN_IMAGES);    // handles
+ 	if (xret == XRT_ERROR_SWAPCHAIN_FLAG_VALID_BUT_UNSUPPORTED) {
+@@ -320,6 +322,7 @@ swapchain_server_create(struct ipc_client_compositor *icc,
+ 		ics->base.images[i].is_linear = is_linear;
+ 		ics->base.images[i].linear_row_pitch = linear_row_pitch;
+ 		ics->base.images[i].linear_layer_pitch = linear_layer_pitch;
++		ics->base.images[i].cross_gpu = cross_gpu;
+ 	}
+ 
+ 	*out_xsc = &ics->base.base;
+diff --git a/src/xrt/ipc/server/ipc_server_handler.c b/src/xrt/ipc/server/ipc_server_handler.c
+index aba614e12..d1ad84686 100644
+--- a/src/xrt/ipc/server/ipc_server_handler.c
++++ b/src/xrt/ipc/server/ipc_server_handler.c
+@@ -1668,6 +1668,7 @@ ipc_handle_swapchain_create(volatile struct ipc_client_state *ics,
+                             bool *out_is_linear,
+                             uint64_t *out_linear_row_pitch,
+                             uint64_t *out_linear_layer_pitch,
++                            bool *out_cross_gpu,
+                             uint32_t max_handle_capacity,
+                             xrt_graphics_buffer_handle_t *out_handles,
+                             uint32_t *out_handle_count)
+@@ -1721,6 +1722,7 @@ ipc_handle_swapchain_create(volatile struct ipc_client_state *ics,
+ 	*out_is_linear = xscn->images[0].is_linear;
+ 	*out_linear_row_pitch = xscn->images[0].linear_row_pitch;
+ 	*out_linear_layer_pitch = xscn->images[0].linear_layer_pitch;
++	*out_cross_gpu = xscn->images[0].cross_gpu;
+ 	*out_id = index;
+ 	*out_image_count = xsc->image_count;
+ 
+diff --git a/src/xrt/ipc/shared/proto/50-swapchain.json b/src/xrt/ipc/shared/proto/50-swapchain.json
+index 9599caa5e..a67b1449f 100644
+--- a/src/xrt/ipc/shared/proto/50-swapchain.json
++++ b/src/xrt/ipc/shared/proto/50-swapchain.json
+@@ -21,7 +21,8 @@
+ 			{"name": "use_dedicated_allocation", "type": "bool"},
+ 			{"name": "is_linear", "type": "bool"},
+ 			{"name": "linear_row_pitch", "type": "uint64_t"},
+-			{"name": "linear_layer_pitch", "type": "uint64_t"}
++			{"name": "linear_layer_pitch", "type": "uint64_t"},
++			{"name": "cross_gpu", "type": "bool"}
+ 		],
+ 		"out_handles": {"type": "xrt_graphics_buffer_handle_t"}
+ 	},
+-- 
+2.56.1
+

@@ -1,7 +1,7 @@
 From 9d969de2d8a3de2b9098cb605dfceeae24c54cda Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 08:45:41 +0100
-Subject: [PATCH 04/10] c/multi: add XRT_COMPOSITOR_KEEP_RUNNING
+Subject: [PATCH 04/13] c/multi: add XRT_COMPOSITOR_KEEP_RUNNING
 
 Keep the native compositor session running (rendering black) even when
 no app session is active. Some HMDs (the LG R100) reset their display

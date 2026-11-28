@@ -1,0 +1,81 @@
+From 638f803aaf164a9298c00d1583c873064bece802 Mon Sep 17 00:00:00 2001
+From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 19:20:25 +0100
+Subject: [PATCH 14/15] ipc/server: start the debug GUI once the system devices
+ exist
+
+The debug GUI got the system devices when the server started. If the
+system could not be created then (it is created again when a client
+connects), the GUI ran with no devices and crashed in the qwerty event
+handling, and devices created later never reached it. Start the GUI
+when the system has been created, at startup or on the first client.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/xrt/auxiliary/util/u_debug_gui.c    |  2 +-
+ src/xrt/ipc/server/ipc_server.h         |  2 ++
+ src/xrt/ipc/server/ipc_server_process.c | 15 +++++++++++++--
+ 3 files changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/src/xrt/auxiliary/util/u_debug_gui.c b/src/xrt/auxiliary/util/u_debug_gui.c
+index 75655a04b..fb0d87b51 100644
+--- a/src/xrt/auxiliary/util/u_debug_gui.c
++++ b/src/xrt/auxiliary/util/u_debug_gui.c
+@@ -179,7 +179,7 @@ sdl2_loop_events(struct u_debug_gui *p)
+ 
+ #ifdef XRT_BUILD_DRIVER_QWERTY
+ 		// Caution here, qwerty driver is being accessed by the main thread as well
+-		if (p->qwerty_enabled) {
++		if (p->qwerty_enabled && p->base.xsysd != NULL) {
+ 			qwerty_process_event(p->base.xsysd->xdevs, p->base.xsysd->xdev_count, event);
+ 		}
+ #endif
+diff --git a/src/xrt/ipc/server/ipc_server.h b/src/xrt/ipc/server/ipc_server.h
+index e68ad9aaf..877afa53f 100644
+--- a/src/xrt/ipc/server/ipc_server.h
++++ b/src/xrt/ipc/server/ipc_server.h
+@@ -356,6 +356,8 @@ struct ipc_server
+ 	struct u_process *process;
+ 
+ 	struct u_debug_gui *debug_gui;
++	//! Whether u_debug_gui_start has been called (needs the system devices).
++	bool debug_gui_started;
+ 
+ 	//! The @ref xrt_iface level system.
+ 	struct xrt_system *xsys;
+diff --git a/src/xrt/ipc/server/ipc_server_process.c b/src/xrt/ipc/server/ipc_server_process.c
+index 501d76b9c..813e42321 100644
+--- a/src/xrt/ipc/server/ipc_server_process.c
++++ b/src/xrt/ipc/server/ipc_server_process.c
+@@ -900,6 +900,13 @@ ipc_server_init_system_if_available_locked(struct ipc_server *s,
+ 			// Always succeeds.
+ 			init_idevs(s);
+ 			init_tracking_origins(s);
++
++			// The debug GUI needs the devices; start it now if the
++			// system wasn't available when the server started.
++			if (!s->debug_gui_started) {
++				u_debug_gui_start(s->debug_gui, s->xinst, s->xsysd);
++				s->debug_gui_started = true;
++			}
+ 		}
+ 	}
+ 
+@@ -1171,8 +1178,12 @@ ipc_server_main_common(const struct ipc_server_main_info *ismi,
+ 		U_LOG_CHK_ONLY_PRINT(log_level, xret, "ipc_server_init_system_if_available_locked");
+ 	}
+ 
+-	// Start the debug UI now (if enabled).
+-	u_debug_gui_start(s->debug_gui, s->xinst, s->xsysd);
++	// Start the debug UI now (if enabled), if there are devices to show;
++	// otherwise it starts once the system has been created.
++	if (s->xsysd != NULL && !s->debug_gui_started) {
++		u_debug_gui_start(s->debug_gui, s->xinst, s->xsysd);
++		s->debug_gui_started = true;
++	}
+ 
+ 	// Main loop.
+ 	ret = main_loop(s);
+-- 
+2.56.1
+

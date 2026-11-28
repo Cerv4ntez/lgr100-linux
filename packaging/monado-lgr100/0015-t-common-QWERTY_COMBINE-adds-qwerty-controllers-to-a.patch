@@ -1,0 +1,146 @@
+From e7bb2df31731e352503a3a231a2e10b5583bb2a2 Mon Sep 17 00:00:00 2001
+From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 19:20:25 +0100
+Subject: [PATCH 15/15] t/common: QWERTY_COMBINE adds qwerty controllers to a
+ real HMD again
+
+The qwerty builder always claimed the head, so QWERTY_COMBINE no longer
+did anything and a real HMD was replaced by the qwerty one. With
+QWERTY_COMBINE the qwerty builder now steps aside, and the legacy
+builder adds the two qwerty controllers (not parented to the HMD) when
+it found an HMD but no controllers. Input comes from the XRT_DEBUG_GUI
+window as before. Useful for headsets without controllers.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/xrt/drivers/qwerty/qwerty_interface.h     | 11 +++++++
+ src/xrt/drivers/qwerty/qwerty_prober.c        | 16 ++++++++++
+ .../targets/common/target_builder_legacy.c    | 29 +++++++++++++++++++
+ .../targets/common/target_builder_qwerty.c    |  5 +++-
+ 4 files changed, 60 insertions(+), 1 deletion(-)
+
+diff --git a/src/xrt/drivers/qwerty/qwerty_interface.h b/src/xrt/drivers/qwerty/qwerty_interface.h
+index d0bce97f8..1293176ab 100644
+--- a/src/xrt/drivers/qwerty/qwerty_interface.h
++++ b/src/xrt/drivers/qwerty/qwerty_interface.h
+@@ -58,6 +58,17 @@ qwerty_create_devices(enum u_logging_level log_level,
+                       struct xrt_device **out_left,
+                       struct xrt_device **out_right);
+ 
++/*!
++ * Create only the two qwerty controllers, to go with a real HMD from another
++ * driver (QWERTY_COMBINE). They are not parented to that HMD.
++ *
++ * @ingroup drv_qwerty
++ */
++xrt_result_t
++qwerty_create_controllers(enum u_logging_level log_level,
++                          struct xrt_device **out_left,
++                          struct xrt_device **out_right);
++
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/src/xrt/drivers/qwerty/qwerty_prober.c b/src/xrt/drivers/qwerty/qwerty_prober.c
+index 44c72839f..3e907aa46 100644
+--- a/src/xrt/drivers/qwerty/qwerty_prober.c
++++ b/src/xrt/drivers/qwerty/qwerty_prober.c
+@@ -39,3 +39,19 @@ qwerty_create_devices(enum u_logging_level log_level,
+ 
+ 	return XRT_SUCCESS;
+ }
++
++xrt_result_t
++qwerty_create_controllers(enum u_logging_level log_level,
++                          struct xrt_device **out_left,
++                          struct xrt_device **out_right)
++{
++	struct qwerty_controller *qleft = qwerty_controller_create(true, NULL);
++	struct qwerty_controller *qright = qwerty_controller_create(false, NULL);
++
++	qwerty_system_create(NULL, qleft, qright, log_level);
++
++	*out_left = &qleft->base.base;
++	*out_right = &qright->base.base;
++
++	return XRT_SUCCESS;
++}
+diff --git a/src/xrt/targets/common/target_builder_legacy.c b/src/xrt/targets/common/target_builder_legacy.c
+index 960150024..eced735e8 100644
+--- a/src/xrt/targets/common/target_builder_legacy.c
++++ b/src/xrt/targets/common/target_builder_legacy.c
+@@ -11,12 +11,21 @@
+ #include "xrt/xrt_prober.h"
+ 
+ #include "util/u_misc.h"
++#include "util/u_debug.h"
++#include "util/u_logging.h"
+ #include "util/u_device.h"
+ #include "util/u_builders.h"
+ #include "util/u_system_helpers.h"
+ 
+ #include "target_builder_interface.h"
+ 
++#ifdef XRT_BUILD_DRIVER_QWERTY
++#include "qwerty/qwerty_interface.h"
++
++DEBUG_GET_ONCE_BOOL_OPTION(legacy_qwerty_enable, "QWERTY_ENABLE", false)
++DEBUG_GET_ONCE_BOOL_OPTION(legacy_qwerty_combine, "QWERTY_COMBINE", false)
++#endif
++
+ #include <assert.h>
+ 
+ static const char *driver_list[] = {
+@@ -180,6 +189,26 @@ legacy_open_system_impl(struct xrt_builder *xb,
+ 		gamepad = xsysd->xdevs[gamepad_idx];
+ 	}
+ 
++#ifdef XRT_BUILD_DRIVER_QWERTY
++	/*
++	 * QWERTY_ENABLE + QWERTY_COMBINE: a real HMD without controllers gets
++	 * mouse/keyboard controllers (input via the XRT_DEBUG_GUI window).
++	 */
++	if (debug_get_bool_option_legacy_qwerty_enable() && debug_get_bool_option_legacy_qwerty_combine() &&
++	    head != NULL && left == NULL && right == NULL &&
++	    xsysd->xdev_count + 2 <= ARRAY_SIZE(xsysd->xdevs)) {
++		struct xrt_device *qleft = NULL;
++		struct xrt_device *qright = NULL;
++		if (qwerty_create_controllers(U_LOGGING_INFO, &qleft, &qright) == XRT_SUCCESS) {
++			xsysd->xdevs[xsysd->xdev_count++] = qleft;
++			xsysd->xdevs[xsysd->xdev_count++] = qright;
++			left = qleft;
++			right = qright;
++			U_LOG_I("Added qwerty controllers to '%s' (QWERTY_COMBINE)", head->str);
++		}
++	}
++#endif
++
+ 	// Find hand tracking devices.
+ 	unobstructed_left_ht = u_system_devices_get_ht_device_unobstructed_left(xsysd);
+ 	unobstructed_right_ht = u_system_devices_get_ht_device_unobstructed_right(xsysd);
+diff --git a/src/xrt/targets/common/target_builder_qwerty.c b/src/xrt/targets/common/target_builder_qwerty.c
+index 2c66ad303..742040321 100644
+--- a/src/xrt/targets/common/target_builder_qwerty.c
++++ b/src/xrt/targets/common/target_builder_qwerty.c
+@@ -31,6 +31,9 @@ DEBUG_GET_ONCE_LOG_OPTION(qwerty_log, "QWERTY_LOG", U_LOGGING_INFO)
+ // Driver disabled by default for being experimental
+ DEBUG_GET_ONCE_BOOL_OPTION(enable_qwerty, "QWERTY_ENABLE", false)
+ 
++// Real HMD from another builder, qwerty controllers added by the legacy builder
++DEBUG_GET_ONCE_BOOL_OPTION(combine_qwerty, "QWERTY_COMBINE", false)
++
+ 
+ /*
+  *
+@@ -55,7 +58,7 @@ qwerty_estimate_system(struct xrt_builder *xb,
+                        struct xrt_prober *xp,
+                        struct xrt_builder_estimate *estimate)
+ {
+-	if (!debug_get_bool_option_enable_qwerty()) {
++	if (!debug_get_bool_option_enable_qwerty() || debug_get_bool_option_combine_qwerty()) {
+ 		return XRT_SUCCESS;
+ 	}
+ 
+-- 
+2.56.1
+

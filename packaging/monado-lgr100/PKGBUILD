@@ -6,7 +6,7 @@
 pkgname=monado-lgr100
 _pkgname=monado
 pkgver=25.1.0
-pkgrel=9
+pkgrel=15
 pkgdesc='An open source OpenXR runtime (with LG R100 fixes)'
 arch=('x86_64')
 url='https://monado.dev/'
@@ -21,6 +21,7 @@ depends=(
     'gstreamer'
     'hidapi'
     'libbsd'
+    'libcap'
     'libdrm'
     'libgcc'
     'libgl'
@@ -59,20 +60,32 @@ _patches=('0001-d-ohmd-compute-LGR100-FOV-for-the-rotated-per-eye-vi.patch'
           '0007-c-main-re-lease-at-once-when-a-recovered-display-rep.patch'
           '0008-c-main-linear-swapchain-images-for-clients-on-anothe.patch'
           '0009-c-client-copy-layers-of-cross-GPU-array-swapchains.patch'
-          '0010-d-ohmd-recenter-the-LGR100-s-heading-with-the-key-on.patch')
+          '0010-d-ohmd-recenter-the-LGR100-s-heading-with-the-key-on.patch'
+          '0011-ipc-server-shut-down-cleanly-on-SIGTERM-and-SIGINT.patch'
+          '0012-c-client-cross-GPU-clients-render-locally-Vulkan-and.patch'
+          '0013-d-ohmd-move-the-LGR100-eye-pictures-1.3-mm-towards-t.patch'
+          '0014-ipc-server-start-the-debug-GUI-once-the-system-devic.patch'
+          '0015-t-common-QWERTY_COMBINE-adds-qwerty-controllers-to-a.patch'
+          '0016-d-ohmd-live-tunable-LGR100-lens-model-and-per-eye-pi.patch')
 source=("https://gitlab.freedesktop.org/monado/monado/-/archive/v${pkgver}/${_pkgname}-v${pkgver}.tar.bz2"
         "${_patches[@]}")
 sha256sums=('40291e8fa779f083658e7d813ef61c0c845d4f419cea73593d62b359cd781faa'
-            'ef4262825a2b7aa07553e269cfd58f619503001d7af009edfe1e886a2812b838'
-            '1057dd111d843feb61807b1b4cf5bca70a596464eb9704560c6ac2e7e52f9aef'
-            'ec34e0489150cc2e7a699f09ead7b6006ff7816340687b7ea0aa656e2fd4d7dc'
-            'aeb9c3b81bc3aaea59e70d34b6eb778d5b67bc32d9353727961bdafe290d31f8'
-            '45f4578efe7d64a448b1a8835aedd147bbf764e6e7968dcc467f5a38aa2c1bfb'
-            '43761ecb9ae3068fa084db4d935d246b3d50ecfb8b9d5c33d3e776a0d21965a6'
-            'd4a1e2d167f8a7ebb9c62f4599b16ee44fa015db39e4e673a2c5a528faacc2a8'
-            '902b944fb4e5494ac474f798085d047e77f6cd9122b3109549aa50f3e6cd862f'
-            '1cc8f11f830fd8403882b87b9edb043370a43489297424f00d24bb41eb91c9e0'
-            '83c5d569cb2ebbb49ddc832d8cce7c466aa27d0a8ed33f42ba3711b6ca8c6fd3')
+            'dfaa0f377f06546fb771f8e5871e7e7d1e51e4aee5a51379246aaa868822b850'
+            '5677c1541ad420a58ab44b301291ab3ebad40eefa949a9a61038a0a0f5971a7a'
+            'f125603d918958e510b775c03cbd571aaaccc7837b654698f766f4986831f942'
+            'c135b9bcf31b82ce9468083c3b6c8556edf6cfa9082db2611721d4786179e9d8'
+            'cb2c004226a9ac4c0206b871f23a204c3def8884d0c8bbc1c807483adf661635'
+            '25692ed543e3c50d7214d0bc2b73ab614f6dd6cbb9c00505069ee6c5be4e798e'
+            '7c1cc547696539d397f10742eed03d6c527d05a787e5023c4458919868abb254'
+            '1d2867eed50014ae59017bc66c8b9e67d5081aaf65977c0d5d08caa0670afb82'
+            'f6a3d7a4b5eaed3e6a7644ac162749fa364884eeae05b41c44ec446cde239309'
+            'd5e8b0f449ac7abf76353d998174a8397cf34ac7ca25998fa9edecc2f6d3cc60'
+            'd73c5cb6cf97f3ec9c5460cb9d64d96cff2010dbe8b6781f90b9f48ffe5a7ee3'
+            '7d61e186fbdeb78d744d3201a4d0635c18ceef0664dffe004a9be70e7c98ad69'
+            '2f1aee2514ebbcd8395e5a26c651280ee24aa906e2ef82d419fb1a7df7c6cdfc'
+            'a52e5c5e722a0c3589021282772a057cd4c2a56b10ac74f0d41390dcfb1e9c02'
+            '389ac622bdd6581f5261b3dc6d68e4ba595b742812c9faa7269304575092467f'
+            '37a16bb89991310fbb47f4b69a5b3a4f4b81f370548d59695f2a8307314a488b')
 
 prepare() {
     cd "${_pkgname}-v${pkgver}"

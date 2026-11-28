@@ -1,7 +1,7 @@
 From fc8d275fc8e91f4099ee4208fab9d834a1a52c2d Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Thu, 26 Nov 2026 13:56:19 +0100
-Subject: [PATCH 01/10] d/ohmd: compute LGR100 FOV for the rotated per-eye view
+Subject: [PATCH 01/13] d/ohmd: compute LGR100 FOV for the rotated per-eye view
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---

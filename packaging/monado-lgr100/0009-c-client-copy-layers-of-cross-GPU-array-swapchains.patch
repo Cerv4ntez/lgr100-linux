@@ -1,7 +1,7 @@
 From 4b2c6fae06e96b55f6d779dd53645b9a9fdab579 Mon Sep 17 00:00:00 2001
 From: Cerv4ntez <18594385+Cerv4ntez@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 10:23:42 +0100
-Subject: [PATCH 09/10] c/client: copy layers of cross-GPU array swapchains
+Subject: [PATCH 09/13] c/client: copy layers of cross-GPU array swapchains
 
 Linear array images are laid out differently by different drivers (RADV
 gfx12 aligns the row pitch of linear arrays to 128 bytes, gfx10.3 to 256,
