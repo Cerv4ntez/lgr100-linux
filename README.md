@@ -47,6 +47,8 @@ Related repositories:
   - `safe-keepalive-upgrade.py`: upgrade the packages while a lease is
     held without crashing GNOME Shell (keeps a copy of the lease fd until
     the compositor has revoked the lease; run as root).
+  - `lgr100-cmd`: send one firmware command (e.g. `"Get Swversion"`,
+    `"R1 Shutdown"`) with Monado stopped, and show the firmware's log.
   - `hmdwatch.py`: passive logger for the headset's firmware debug
     messages.
   - `lgr100-tune`, `lgr100-pattern.c`: alignment tuning, see below.
