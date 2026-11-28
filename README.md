@@ -118,6 +118,18 @@ file named by `LGR100_TUNING_FILE`), one `key = value` per line. Monado
 reads it at start and picks up changes within 0.2 s while running, so
 apps see them live. Delete the file to go back to the defaults.
 
+## Watching 3D video
+
+[xr-video-player](https://codeberg.org/yoshino/xr-video-player) (AUR:
+`xr-video-player-git`) plays side-by-side 3D video on a virtual screen:
+
+    xr-video-player --flat --video movie.mkv
+
+With its window focused: arrow keys seek, Space pauses, W puts the screen
+in front of you again, Q/E change its size. Add `--right-left` if the
+halves are in the wrong eyes (depth looks inside out). It renders with
+OpenGL on the discrete GPU, which works through the cross-GPU path above.
+
 ## Known issues
 
 - GNOME Shell (mutter 51) crashes if a lease is revoked after its fd was
