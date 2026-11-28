@@ -68,9 +68,11 @@ PATTERNS = [
      "doubled → vertical; lines that cross at an angle → tilt.",
      "RED AND GREEN SHOULD MERGE"),
     ("depth", "Depth posts",
-     "Posts at 0.5, 1, 2, 4 m and at infinity. All should look single. If only the near ones double, "
-     "the eye distance or lens distance is off rather than the position.",
-     "ALL POSTS SHOULD LOOK SINGLE"),
+     "Posts at 0.5, 1, 2, 4 m and at infinity. Look straight at one post: it should merge into one "
+     "within a moment, while the others may look double (as in real life). If a post you look at "
+     "stays double, lower the eye distance; if that needs much less than your real eye distance, "
+     "adjust the lens distance. 0.5 m is hard in any headset; most content keeps 0.75 m or more.",
+     "LOOK AT A POST: IT SHOULD MERGE"),
     ("ruler", "Ruler",
      "Nothing to merge: the left eye sees a red cross, the right eye green scales in degrees. Relax "
      "and read where the red lines cross the scales: that is where your eyes rest. Near 0 is ideal; "
