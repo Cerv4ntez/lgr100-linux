@@ -1,0 +1,474 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: BSL-1.0
+"""lgr100-tune: live alignment tuning for the LG 360 VR (R100) under Monado.
+
+Edits ~/.config/lgr100/tuning.conf (or $LGR100_TUNING_FILE), which the
+patched Monado re-reads within 0.2 s, and shows test pictures in the headset
+with lgr100-pattern. Every change is written at once and kept; "Undo" steps
+back, "Revert" restores the values the app was opened with.
+
+Keys (also with the headset on): Up/Down pick a setting, Left/Right change it
+(Shift: 5x steps), 1-5 pick the test picture, R resets the setting to its
+default, Ctrl+Z undoes, Space starts/stops the test picture.
+"""
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
+
+APP_ID = "io.github.cerv4ntez.lgr100tune"
+
+# key, title, subtitle, headset label, unit, default, min, max, step, digits
+PARAMS = [
+    ("both_x_mm", "Both eyes", "Moves both pictures; + = towards the nose",
+     "BOTH EYES HORIZONTAL", "mm", 1.3, -6.0, 6.0, 0.05, 2),
+    ("left_x_mm", "Left eye", "+ = towards the nose",
+     "LEFT EYE HORIZONTAL", "mm", 1.3, -6.0, 6.0, 0.05, 2),
+    ("right_x_mm", "Right eye", "+ = towards the nose",
+     "RIGHT EYE HORIZONTAL", "mm", 1.3, -6.0, 6.0, 0.05, 2),
+    ("left_y_mm", "Left eye", "+ = up",
+     "LEFT EYE VERTICAL", "mm", 0.0, -6.0, 6.0, 0.05, 2),
+    ("right_y_mm", "Right eye", "+ = up",
+     "RIGHT EYE VERTICAL", "mm", 0.0, -6.0, 6.0, 0.05, 2),
+    ("left_roll_deg", "Left eye", "Turns the picture",
+     "LEFT EYE TILT", "°", 0.0, -10.0, 10.0, 0.1, 1),
+    ("right_roll_deg", "Right eye", "Turns the picture",
+     "RIGHT EYE TILT", "°", 0.0, -10.0, 10.0, 0.1, 1),
+    ("ipd_mm", "Eye distance", "Distance between the virtual cameras; sets how big the world looks",
+     "EYE DISTANCE", "mm", 63.0, 45.0, 80.0, 0.5, 1),
+    ("lens_distance_mm", "Lens distance", "Screen to lens; bigger = smaller picture, wider view",
+     "LENS DISTANCE", "mm", 34.0, 20.0, 50.0, 0.25, 2),
+    ("k1", "Distortion k1", "Barrel correction, mostly mid-field",
+     "DISTORTION K1", "", 0.34, -0.5, 2.0, 0.01, 2),
+    ("k2", "Distortion k2", "Barrel correction, mostly at the edges",
+     "DISTORTION K2", "", 0.55, -0.5, 2.0, 0.01, 2),
+]
+GROUPS = [
+    ("Horizontal position", "Doubled sideways, or hard to merge at a distance", ["both_x_mm", "left_x_mm", "right_x_mm"]),
+    ("Vertical position", "One picture higher than the other", ["left_y_mm", "right_y_mm"]),
+    ("Tilt", "One picture turned against the other", ["left_roll_deg", "right_roll_deg"]),
+    ("Scale and lens", "World size, straight lines, edges", ["ipd_mm", "lens_distance_mm", "k1", "k2"]),
+]
+FILE_KEYS = [p[0] for p in PARAMS if p[0] != "both_x_mm"]
+INFO = {p[0]: p for p in PARAMS}
+
+PATTERNS = [
+    ("grid", "Alignment grid",
+     "Red grid for the left eye, green for the right, at infinity. Aligned, they merge into one grid. "
+     "Lines that stay doubled show the error: vertical lines doubled → horizontal; horizontal lines "
+     "doubled → vertical; lines that cross at an angle → tilt.",
+     "RED AND GREEN SHOULD MERGE"),
+    ("depth", "Depth posts",
+     "Posts at 0.5, 1, 2, 4 m and at infinity. All should look single. If only the near ones double, "
+     "the eye distance or lens distance is off rather than the position.",
+     "ALL POSTS SHOULD LOOK SINGLE"),
+    ("ruler", "Ruler",
+     "Nothing to merge: the left eye sees a red cross, the right eye green scales in degrees. Relax "
+     "and read where the red lines cross the scales: that is where your eyes rest. Near 0 is ideal; "
+     "up to about 1° is normal.",
+     "READ WHERE RED CROSSES THE SCALE"),
+    ("lens", "Lens grid",
+     "The same white grid and circles in both eyes. Lines should stay straight and circles round "
+     "all the way to the edges; adjust the lens settings if not.",
+     "LINES STRAIGHT, CIRCLES ROUND"),
+    ("target", "Fusion target",
+     "The same crosshair and F in both eyes, at infinity. It should merge without effort.",
+     "SHOULD MERGE WITHOUT EFFORT"),
+]
+
+
+def tuning_path():
+    p = os.environ.get("LGR100_TUNING_FILE")
+    if p:
+        return p
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "lgr100", "tuning.conf")
+
+
+def state_path():
+    rt = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    return os.path.join(rt, "lgr100-tune.state")
+
+
+def pattern_binary():
+    here = os.path.dirname(os.path.realpath(__file__))
+    for cand in (os.path.join(here, "lgr100-pattern"), shutil.which("lgr100-pattern")):
+        if cand and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def atomic_write(path, text):
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def load_values(path):
+    vals = {k: INFO[k][5] for k in FILE_KEYS}
+    try:
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = (s.strip() for s in line.split("=", 1))
+                if k in vals:
+                    try:
+                        vals[k] = float(v)
+                    except ValueError:
+                        pass
+    except FileNotFoundError:
+        pass
+    return vals
+
+
+def fmt_value(key, v):
+    unit = INFO[key][4]
+    digits = INFO[key][9]
+    s = f"{v:+.{digits}f}" if key.endswith(("_x_mm", "_y_mm", "_roll_deg")) else f"{v:.{digits}f}"
+    return f"{s} {unit}".strip() if unit != "°" else f"{s}°"
+
+
+class TuneWindow(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="R100 Alignment")
+        self.set_default_size(560, 860)
+        self.path = tuning_path()
+        self.values = load_values(self.path)
+        self.opened = dict(self.values)
+        self.undo = []
+        self.last_undo_push = 0
+        self.selected = "both_x_mm"
+        self.pattern = "grid"
+        self.proc = None
+        self.updating = False
+        self.write_pending = False
+        self.rows = {}
+
+        css = Gtk.CssProvider()
+        css.load_from_string(
+            ".selected-param { background: alpha(@accent_bg_color, 0.25); }"
+            ".hint { font-size: smaller; }")
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        view = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        self.undo_btn = Gtk.Button(icon_name="edit-undo-symbolic", tooltip_text="Undo (Ctrl+Z)")
+        self.undo_btn.connect("clicked", lambda *_: self.do_undo())
+        header.pack_start(self.undo_btn)
+        menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic")
+        menu = Gio_menu()
+        menu_btn.set_menu_model(menu)
+        header.pack_end(menu_btn)
+        view.add_top_bar(header)
+
+        page = Adw.PreferencesPage()
+        view.set_content(page)
+        self.set_content(view)
+
+        # Test picture
+        g = Adw.PreferencesGroup(title="Test picture")
+        self.headset_row = Adw.SwitchRow(title="Show in headset",
+                                         subtitle="Space to start or stop")
+        self.headset_row.connect("notify::active", self.on_headset_toggled)
+        g.add(self.headset_row)
+        model = Gtk.StringList.new([f"{i + 1}  {p[1]}" for i, p in enumerate(PATTERNS)])
+        self.pattern_row = Adw.ComboRow(title="Picture", model=model,
+                                        subtitle="Keys 1–5")
+        self.pattern_row.connect("notify::selected", self.on_pattern_selected)
+        g.add(self.pattern_row)
+        self.pattern_help = Gtk.Label(wrap=True, xalign=0, css_classes=["hint", "dim-label"])
+        self.pattern_help.set_margin_top(8)
+        g.add(self.pattern_help)
+        page.add(g)
+
+        for title, desc, keys in GROUPS:
+            g = Adw.PreferencesGroup(title=title, description=desc)
+            for key in keys:
+                _, ttl, sub, _, unit, _, lo, hi, step, digits = INFO[key]
+                row = Adw.SpinRow.new_with_range(lo, hi, step)
+                row.set_title(f"{ttl} ({unit})" if unit else ttl)
+                row.set_subtitle(sub)
+                row.set_digits(digits)
+                row.set_value(self.get(key))
+                row.connect("notify::value", self.on_spin, key)
+                focus = Gtk.EventControllerFocus()
+                focus.connect("enter", lambda *_a, k=key: self.select(k))
+                row.add_controller(focus)
+                click = Gtk.GestureClick()
+                click.connect("pressed", lambda *_a, k=key: self.select(k))
+                row.add_controller(click)
+                g.add(row)
+                self.rows[key] = row
+            page.add(g)
+
+        g = Adw.PreferencesGroup(title="Keys")
+        keys_label = Gtk.Label(
+            label="↑ ↓  pick a setting    ← →  change it (Shift: bigger steps)\n"
+                  "1–5  test picture    Space  headset on/off\n"
+                  "R  reset setting to default    Ctrl+Z  undo",
+            xalign=0, css_classes=["dim-label"])
+        g.add(keys_label)
+        file_label = Gtk.Label(label=f"Saved automatically to {self.path}", xalign=0, wrap=True,
+                               css_classes=["hint", "dim-label"])
+        file_label.set_margin_top(6)
+        g.add(file_label)
+        page.add(g)
+
+        keyc = Gtk.EventControllerKey()
+        keyc.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keyc.connect("key-pressed", self.on_key)
+        self.add_controller(keyc)
+        self.connect("close-request", self.on_close)
+
+        self.select(self.selected)
+        self.update_pattern_help()
+        self.update_undo()
+        self.write_state()
+
+    # values
+
+    def get(self, key):
+        if key == "both_x_mm":
+            return (self.values["left_x_mm"] + self.values["right_x_mm"]) / 2.0
+        return self.values[key]
+
+    def set(self, key, v, push_undo=True):
+        _, _, _, _, _, _, lo, hi, step, digits = INFO[key]
+        v = round(min(max(v, lo), hi), digits + 1)
+        if abs(self.get(key) - v) < 1e-9:
+            return
+        if push_undo:
+            now = GLib.get_monotonic_time()
+            if not self.undo or now - self.last_undo_push > 700_000:
+                self.undo.append(dict(self.values))
+                del self.undo[:-200]
+            self.last_undo_push = now
+        if key == "both_x_mm":
+            d = v - self.get(key)
+            for k in ("left_x_mm", "right_x_mm"):
+                lo_k, hi_k = INFO[k][6], INFO[k][7]
+                self.values[k] = round(min(max(self.values[k] + d, lo_k), hi_k), 4)
+        else:
+            self.values[key] = v
+        self.refresh_rows()
+        self.schedule_write()
+
+    def refresh_rows(self):
+        self.updating = True
+        for key, row in self.rows.items():
+            if abs(row.get_value() - self.get(key)) > 1e-9:
+                row.set_value(self.get(key))
+        self.updating = False
+        self.update_undo()
+        self.write_state()
+
+    def schedule_write(self):
+        if not self.write_pending:
+            self.write_pending = True
+            GLib.timeout_add(60, self.flush_write)
+
+    def flush_write(self):
+        self.write_pending = False
+        lines = ["# LG 360 VR (R100) alignment, read live by Monado (monado-lgr100).",
+                 "# Written by lgr100-tune; x: + towards the nose, y: + up.", ""]
+        lines += [f"{k} = {self.values[k]:.4g}" for k in FILE_KEYS]
+        try:
+            atomic_write(self.path, "\n".join(lines) + "\n")
+        except OSError as e:
+            print(f"lgr100-tune: cannot write {self.path}: {e}", file=sys.stderr)
+        return False
+
+    def do_undo(self):
+        if not self.undo:
+            return
+        self.values = self.undo.pop()
+        self.last_undo_push = 0
+        self.refresh_rows()
+        self.schedule_write()
+
+    def revert(self):
+        self.undo.append(dict(self.values))
+        self.values = dict(self.opened)
+        self.refresh_rows()
+        self.schedule_write()
+
+    def defaults(self):
+        self.undo.append(dict(self.values))
+        self.values = {k: INFO[k][5] for k in FILE_KEYS}
+        self.refresh_rows()
+        self.schedule_write()
+
+    def update_undo(self):
+        self.undo_btn.set_sensitive(bool(self.undo))
+
+    # selection, pattern, headset
+
+    def select(self, key):
+        if key not in self.rows:
+            return
+        old = self.rows.get(self.selected)
+        if old is not None:
+            old.remove_css_class("selected-param")
+        self.selected = key
+        self.rows[key].add_css_class("selected-param")
+        self.write_state()
+
+    def on_spin(self, row, _pspec, key):
+        if self.updating:
+            return
+        self.select(key)
+        self.set(key, row.get_value())
+
+    def on_pattern_selected(self, row, _pspec):
+        self.pattern = PATTERNS[row.get_selected()][0]
+        self.update_pattern_help()
+        self.write_state()
+
+    def update_pattern_help(self):
+        p = next(p for p in PATTERNS if p[0] == self.pattern)
+        self.pattern_help.set_label(p[2])
+
+    def write_state(self):
+        hint = next(p for p in PATTERNS if p[0] == self.pattern)[3]
+        label = INFO[self.selected][3]
+        value = fmt_value(self.selected, self.get(self.selected)).replace("°", "^")
+        text = f"pattern={self.pattern}\nline1={label}  {value}\nline2={hint}\n"
+        try:
+            atomic_write(state_path(), text)
+        except OSError:
+            pass
+
+    def on_headset_toggled(self, row, _pspec):
+        if row.get_active():
+            self.start_pattern()
+        else:
+            self.stop_pattern()
+
+    def start_pattern(self):
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        binary = pattern_binary()
+        if binary is None:
+            self.toast("lgr100-pattern not found")
+            self.headset_row.set_active(False)
+            return
+        self.write_state()
+        self.proc = subprocess.Popen([binary, state_path()], stdin=subprocess.DEVNULL)
+        GLib.timeout_add(500, self.watch_pattern)
+
+    def watch_pattern(self):
+        if self.proc is None:
+            return False
+        if self.proc.poll() is not None:
+            code = self.proc.returncode
+            self.proc = None
+            if self.headset_row.get_active():
+                self.headset_row.set_active(False)
+                if code != 0:
+                    self.toast("Test picture stopped (is Monado running?)")
+            return False
+        return True
+
+    def stop_pattern(self):
+        p, self.proc = self.proc, None
+        if p is None or p.poll() is not None:
+            return
+        p.send_signal(signal.SIGTERM)
+        try:
+            p.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+
+    def toast(self, text):
+        print(f"lgr100-tune: {text}", file=sys.stderr)
+        dlg = Adw.AlertDialog(heading=text)
+        dlg.add_response("ok", "OK")
+        dlg.present(self)
+
+    # keys
+
+    def on_key(self, _ctrl, keyval, _code, state):
+        ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+        focus = self.get_focus()
+        typing = isinstance(focus, Gtk.Text)
+        order = [p[0] for p in PARAMS]
+        if keyval in (Gdk.KEY_Up, Gdk.KEY_Down):
+            i = order.index(self.selected) + (1 if keyval == Gdk.KEY_Down else -1)
+            self.select(order[i % len(order)])
+            self.set_focus(None)
+            return True
+        if keyval in (Gdk.KEY_Left, Gdk.KEY_Right):
+            step = INFO[self.selected][8] * (5 if shift else 1)
+            self.set(self.selected, self.get(self.selected) + (step if keyval == Gdk.KEY_Right else -step))
+            self.set_focus(None)
+            return True
+        if ctrl and keyval in (Gdk.KEY_z, Gdk.KEY_Z):
+            self.do_undo()
+            return True
+        if typing:
+            return False
+        if Gdk.KEY_1 <= keyval <= Gdk.KEY_5:
+            self.pattern_row.set_selected(keyval - Gdk.KEY_1)
+            return True
+        if keyval in (Gdk.KEY_r, Gdk.KEY_R):
+            self.set(self.selected, INFO[self.selected][5])
+            return True
+        if keyval == Gdk.KEY_space:
+            self.headset_row.set_active(not self.headset_row.get_active())
+            return True
+        return False
+
+    def on_close(self, *_):
+        if self.write_pending:
+            self.flush_write()
+        self.stop_pattern()
+        try:
+            os.unlink(state_path())
+        except OSError:
+            pass
+        return False
+
+
+def Gio_menu():
+    from gi.repository import Gio
+    m = Gio.Menu()
+    m.append("Revert to values at start", "app.revert")
+    m.append("Reset all to defaults", "app.defaults")
+    return m
+
+
+class TuneApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID)
+        self.win = None
+
+    def do_activate(self):
+        from gi.repository import Gio
+        if self.win is None:
+            self.win = TuneWindow(self)
+            for name, fn in (("revert", self.win.revert), ("defaults", self.win.defaults)):
+                act = Gio.SimpleAction.new(name, None)
+                act.connect("activate", lambda *_a, f=fn: f())
+                self.add_action(act)
+        self.win.present()
+
+
+if __name__ == "__main__":
+    sys.exit(TuneApp().run(sys.argv))

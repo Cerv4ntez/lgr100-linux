@@ -1,15 +1,24 @@
+// SPDX-License-Identifier: BSL-1.0
 // Minimal OpenXR test for array (multiview-style) swapchains: one swapchain
 // with arraySize 2, layer 0 = left eye, layer 1 = right eye, filled with a
 // grid pattern by a buffer->image copy (no shaders).
 //
-// Left eye: dark blue with white grid lines every 64 px and a white diagonal.
-// Right eye: dark red, same grid. If the image pitch is wrong the vertical
+// Left eye: dark blue with white grid lines every 64 px, a white diagonal and
+// numbered squares (see xr_test_pattern.h). Right eye: dark red, same grid. If the image pitch is wrong the vertical
 // grid lines come out slanted or broken.
 //
 // build: cc -O2 -o xr_array_test xr_array_test.c -lopenxr_loader -lvulkan
-// usage: xr_array_test [seconds, default 30] [single|array] [grid|orient]
+// usage: xr_array_test [seconds, default 30] [single|array] [grid|orient|measure|maddox]
 //   single: two swapchains with arraySize 1 (one per eye) instead of one
 //   with arraySize 2, same pattern, for comparison.
+//   measure: the orient picture (no corners, nothing repeats, so the eyes
+//   can only fuse it one way) with a live sideways shift of the two eyes'
+//   pictures (see xr_test_pattern.h), adjusted from the terminal: left/right
+//   arrow -/+ 4 px, down/up arrow -/+ 16 px, 0 resets, q quits. Positive
+//   moves the pictures outwards. The shift is shown in the left eye.
+//   maddox: like measure, but with nothing the eyes can fuse: a red
+//   vertical line in the left eye, a green dot in the right eye; adjust until
+//   the line runs through the dot.
 //   orient: the same image in both eyes: a big "F" in the centre (shows any
 //   mirroring/rotation), red top-left, green top-right, blue bottom-left
 //   corner squares, and a crosshair with rings in the centre that should
@@ -24,6 +33,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <fcntl.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include "xr_test_pattern.h"
 
 #define XR_CK(x)                                                                                                       \
 	do {                                                                                                           \
@@ -70,6 +84,10 @@ main(int argc, char **argv)
 	double duration = argc > 1 ? atof(argv[1]) : 30.0;
 	int single = argc > 2 && strcmp(argv[2], "single") == 0;
 	int orient = argc > 3 && strcmp(argv[3], "orient") == 0;
+	int maddox = argc > 3 && strcmp(argv[3], "maddox") == 0;
+	int measure = maddox || (argc > 3 && strcmp(argv[3], "measure") == 0);
+	int pattern = maddox ? 2 : (orient || measure) ? 1 : 0;
+	int shift = 0;
 
 	// Instance
 	const char *exts[] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
@@ -237,52 +255,18 @@ main(int argc, char **argv)
 	VK_CK(vkMapMemory(dev, bufmem, 0, bci.size, 0, (void **)&px));
 	int bgra = fmt == VK_FORMAT_B8G8R8A8_SRGB;
 	for (uint32_t l = 0; l < 2; l++) {
-		for (uint32_t y = 0; y < H; y++) {
-			for (uint32_t x = 0; x < W; x++) {
-				uint8_t r, g, b;
-				if (!orient) {
-					r = l ? 120 : 10, g = 10, b = l ? 10 : 120;
-					int line = (x % 64) < 3 || (y % 64) < 3 || (abs((int)x - (int)y) < 3);
-					if (line) {
-						r = g = b = 255;
-					}
-				} else {
-					int cx = (int)W / 2, cy = (int)H / 2, dx = (int)x - cx, dy = (int)y - cy;
-					int u = (int)(H / 16); // unit size for the F and corners
-					r = g = b = 40;
-					// rings every 2 units, crosshair
-					int d2 = dx * dx + dy * dy, ring = (int)(__builtin_sqrt((double)d2)) % (2 * u);
-					if (ring < 2) {
-						r = g = b = 110;
-					}
-					if (abs(dx) < 2 || abs(dy) < 2) {
-						r = g = b = 255;
-					}
-					// "F" left of the centre: stem + top bar + middle bar (yellow)
-					int fx = (int)x - (cx - 5 * u), fy = (int)y - (cy - 3 * u);
-					int in_f = (fx >= 0 && fx < u && fy >= 0 && fy < 6 * u) ||     // stem
-					           (fx >= 0 && fx < 3 * u && fy >= 0 && fy < u) ||     // top bar
-					           (fx >= 0 && fx < 2 * u && fy >= 5 * u / 2 && fy < 7 * u / 2); // middle
-					if (in_f) {
-						r = 230, g = 200, b = 0;
-					}
-					// corners
-					int c = 2 * u;
-					if (x < (uint32_t)c && y < (uint32_t)c) {
-						r = 220, g = 0, b = 0;
-					} else if (x >= W - c && y < (uint32_t)c) {
-						r = 0, g = 200, b = 0;
-					} else if (x < (uint32_t)c && y >= H - c) {
-						r = 0, g = 60, b = 255;
-					}
-				}
-				uint8_t *p = px + l * layer_bytes + ((size_t)y * W + x) * 4;
-				p[0] = bgra ? b : r;
-				p[1] = g;
-				p[2] = bgra ? r : b;
-				p[3] = 255;
-			}
-		}
+		xr_test_fill_shifted(px + l * layer_bytes, W, H, l, pattern, bgra, 0, 0, measure);
+	}
+
+	// measure: raw, non-blocking terminal for the arrow keys
+	struct termios tio_saved;
+	if (measure) {
+		tcgetattr(0, &tio_saved);
+		struct termios tio = tio_saved;
+		tio.c_lflag &= ~(ICANON | ECHO);
+		tcsetattr(0, TCSANOW, &tio);
+		fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
+		printf("measure: left/right -/+4 px, down/up -/+16 px, 0 reset, q quit\n");
 	}
 
 	// One command buffer per swapchain image, recorded once
@@ -359,6 +343,30 @@ main(int argc, char **argv)
 			nanosleep(&ts, NULL);
 			continue;
 		}
+		if (measure) {
+			unsigned char kb[16];
+			ssize_t n = read(0, kb, sizeof(kb));
+			int old = shift;
+			for (ssize_t i = 0; i < n; i++) {
+				if (kb[i] == 'q') {
+					duration = 0;
+				} else if (kb[i] == '0') {
+					shift = 0;
+				} else if (kb[i] == 27 && i + 2 < n && kb[i + 1] == '[') {
+					char a = (char)kb[i + 2];
+					shift += a == 'C' ? 4 : a == 'D' ? -4 : a == 'A' ? 16 : a == 'B' ? -16 : 0;
+					i += 2;
+				}
+			}
+			if (shift != old) {
+				vkQueueWaitIdle(queue); // the buffer is copied from every frame
+				for (uint32_t l = 0; l < 2; l++) {
+					xr_test_fill_shifted(px + l * layer_bytes, W, H, l, pattern, bgra, 0, shift, 1);
+				}
+				printf("shift %+d px\n", shift);
+				fflush(stdout);
+			}
+		}
 		if (now_s() - start > duration) {
 			XR_CK(xrRequestExitSession(sess));
 			running = 0; // wait for STOPPING
@@ -429,6 +437,11 @@ main(int argc, char **argv)
 		frames++;
 	}
 
+	if (measure) {
+		tcsetattr(0, TCSANOW, &tio_saved);
+		fcntl(0, F_SETFL, fcntl(0, F_GETFL) & ~O_NONBLOCK);
+		printf("final shift %+d px\n", shift);
+	}
 	printf("%llu frames in %.1f s\n", (unsigned long long)frames, now_s() - start);
 	vkDeviceWaitIdle(dev);
 	for (uint32_t k = 0; k < nsc; k++) {
