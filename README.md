@@ -46,8 +46,10 @@ Related repositories:
     the compositor has revoked the lease; run as root).
   - `hmdwatch.py`: passive logger for the headset's firmware debug
     messages.
-  - `xr_array_test.c`: minimal OpenXR test drawing a grid per eye through
-    one 2-layer swapchain (or two 1-layer ones with `single`).
+  - `lgr100-tune`, `lgr100-pattern.c`: alignment tuning, see below.
+  - `xr_array_test.c`, `xr_gl_test.c`: minimal OpenXR tests (Vulkan,
+    OpenGL) drawing test patterns per eye through one 2-layer swapchain or
+    two 1-layer ones; `xr-test-sequence.sh` runs them one after the other.
 
 ## Install
 
@@ -66,18 +68,71 @@ and apps render on a discrete RX 9070.
 
 The GPU that owns the headset's connector must run Monado's compositor.
 Apps can render on another GPU: Monado then allocates swapchain images
-with linear tiling (single-layer images are imported directly; for array
-images the app renders locally and Monado's client library copies each
-layer across). Vulkan apps are covered; OpenGL apps with array swapchains
-and depth swapchains are not yet.
+with linear tiling, and an app on another GPU renders into local images
+that Monado's client library copies across each frame (depth images stay
+local). This covers Vulkan and OpenGL apps; the OpenGL path is less tested.
+
+## Smooth frame rate
+
+Monado's compositor must not wait behind other work on its GPU, or it
+misses frames and the picture stutters. Two settings take care of this:
+
+- **Realtime priority.** The monado-lgr100 package gives
+  `/usr/bin/monado-service` the `CAP_SYS_NICE` capability on every install
+  and upgrade. Monado then gets a realtime-priority GPU queue and realtime
+  threads; its log says `QUEUE_GLOBAL_PRIORITY_REALTIME`.
+- **Desktop on the other GPU.** If the headset's GPU also renders the
+  desktop, have GNOME render on the discrete GPU (the one your monitors use)
+  instead. This needs a udev rule with that GPU's PCI address (find it with
+  `lspci | grep VGA`; here the RX 9070 is `0000:03:00.0`):
+
+      echo 'SUBSYSTEM=="drm", KERNEL=="card[0-9]*", KERNELS=="0000:03:00.0", TAG+="mutter-device-preferred-primary"' | sudo tee /etc/udev/rules.d/61-mutter-primary-gpu.rules
+
+  Then reboot, or log out and back in. `journalctl -b _COMM=gnome-shell`
+  shows `selected primary given udev rule` when it took effect.
+
+With both settings in place, `hello_xr` running on the RX 9070 missed no
+frames in 30 s; without them it missed about 12%. The Radeon 610M stays at
+its normal clock; it doesn't need to be forced to full speed.
+
+## Alignment tuning
+
+If the two eyes' pictures don't line up (things look doubled, or the eyes
+strain), tune them with `tools/lgr100-tune` while wearing the headset.
+Build the test picture app first:
+
+    cd tools
+    cc -O2 -o lgr100-pattern lgr100-pattern.c -lopenxr_loader -lvulkan -lm
+    ./lgr100-tune
+
+The window (GTK 4 and libadwaita, `python-gobject`) sets each eye's
+picture position and tilt, the eye distance, the lens distance and the lens
+distortion. "Show in headset" (Space) runs `lgr100-pattern`, which shows
+test pictures (alignment grid, depth posts, a ruler in degrees, lens grid,
+fusion target) and the setting being changed. With keyboard focus on the
+window: Up/Down pick a setting, Left/Right change it (Shift for bigger
+steps), 1-5 pick the picture, R resets the setting, Ctrl+Z undoes.
+
+Every change is saved at once to `~/.config/lgr100/tuning.conf` (or the
+file named by `LGR100_TUNING_FILE`), one `key = value` per line. Monado
+reads it at start and picks up changes within 0.2 s while running, so
+apps see them live. Delete the file to go back to the defaults.
 
 ## Known issues
 
 - GNOME Shell (mutter 51) crashes if a lease is revoked after its fd was
   closed. Everything here releases leases in the safe order, but a process
-  killed while holding one can still trigger it. `monado-service` doesn't
-  handle SIGTERM, so `systemctl --user stop monado` kills it; use
-  `tools/safe-keepalive-upgrade.py` around upgrades.
+  killed while holding one can still trigger it. monado-lgr100 shuts down
+  cleanly on SIGTERM, so `systemctl --user stop monado` is safe; use
+  `tools/safe-keepalive-upgrade.py` around upgrades of lgr100-nondesktop.
 - After a full power loss of the USB-C port the display link may only come
   back after unplugging and replugging the headset (with the keepalive
   running).
+
+## Licence
+
+Boost Software License 1.0 (`BSL-1.0`), the same licence as Monado and
+OpenHMD; see `LICENSE`. The Monado patches in `packaging/monado-lgr100` are
+contributions to Monado under its licence. The wayland-scanner files that
+`make` generates from `drm-lease-v1.xml` keep the MIT licence of that
+protocol.
