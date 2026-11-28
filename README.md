@@ -41,6 +41,8 @@ Related repositories:
 - `packaging/lgr100-tools`: desktop tools from `tools/` and
   `gnome-extension/`: `lgr100-tune` and `lgr100-pattern` (alignment
   tuning), `lgr100-play` (3D video) and the GNOME Shell extension.
+- `docs/firmware.md`: how the headset's firmware works (display
+  watchdog, sleep, commands) and notes for patching it.
 - `tools/`: development helpers.
   - `monado-direct.sh`, `monado-restart.sh`: run a Monado dev build in
     direct mode, hand the display over from the keepalive.
@@ -49,6 +51,8 @@ Related repositories:
     the compositor has revoked the lease; run as root).
   - `lgr100-cmd`: send one firmware command (e.g. `"Get Swversion"`,
     `"R1 Shutdown"`) with Monado stopped, and show the firmware's log.
+  - `dfu-extract.py`: unpack the headset's firmware file (see
+    `docs/firmware.md`).
   - `hmdwatch.py`: passive logger for the headset's firmware debug
     messages.
   - `lgr100-tune`, `lgr100-pattern.c`: alignment tuning, see below.
