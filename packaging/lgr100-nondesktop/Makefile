@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BSL-1.0
 PROTO := /usr/share/wayland-protocols/staging/drm-lease/drm-lease-v1.xml
 CFLAGS += -O2 -Wall -Wextra -Wno-unused-parameter $(shell pkg-config --cflags libdrm wayland-client libsystemd)
 LDLIBS += $(shell pkg-config --libs libdrm wayland-client libsystemd)

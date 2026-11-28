@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSL-1.0
 # (Re)start Monado on the LG R100 without leaving the headset without video:
 # the R100 resets its display when video stops and gives up if none arrives
 # within ~2 s of it coming back. lgr100-keepalive holds DP-4 with a black

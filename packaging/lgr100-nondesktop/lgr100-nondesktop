@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSL-1.0
 # Mark the LG 360 VR (R100) display as non-desktop by overriding its EDID with
 # a copy that carries a Microsoft HMD data block (kernel sets non_desktop for
 # it). Only touches a connector whose current EDID is byte-identical to the

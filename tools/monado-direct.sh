@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSL-1.0
 # Start Monado in direct mode on the LG R100 (DP-4 on the iGPU).
 #
 # The Vulkan device order changes between boots, and Monado can only pick

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSL-1.0
 # Upgrade lgr100-nondesktop without crashing gnome-shell.
 #
 # keepalive <= 1-7 closes its leased DRM fd before mutter revokes the lease;

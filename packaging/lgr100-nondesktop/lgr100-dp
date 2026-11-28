@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSL-1.0
 # Re-run DisplayPort detection on all DP connectors when the LG 360 VR (R100)
 # is plugged in, in case the GPU missed the hot-plug interrupt. Uses amdgpu's
 # debugfs trigger_hotplug, which reads the real HPD line (forcing a connector on

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: BSL-1.0
 # Passive LG R100 logger: prints the headset's non-sensor HID reports (firmware
 # debug text, proximity, buttons) and DP-4 connector status changes with
 # wall-clock timestamps. Read-only: never writes to the headset.

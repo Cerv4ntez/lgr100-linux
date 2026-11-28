@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: BSL-1.0
 import sys, uuid
 src, dst = sys.argv[1], sys.argv[2]
 e = bytearray(open(src, "rb").read())
