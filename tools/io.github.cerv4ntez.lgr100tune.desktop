@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=LG 360 VR Alignment
+Comment=Line up the two pictures of the LG 360 VR headset
+Exec=lgr100-tune
+Icon=preferences-desktop-display
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=VR;headset;LG;R100;Monado;
+StartupNotify=true

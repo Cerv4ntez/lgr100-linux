@@ -1,0 +1,124 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: BSL-1.0
+"""lgr100-play: play a side-by-side 3D video in the LG 360 VR (R100).
+
+usage: lgr100-play [--swap] [FILE]
+
+Without FILE, asks for one with the desktop's file dialog (and remembers the
+folder). Then replaces itself with xr-video-player on a flat virtual screen.
+--swap: the video has the right eye's picture on the left (cross-eyed SBS).
+"""
+
+import os
+import shutil
+import sys
+
+PLAYER = "xr-video-player"
+STATE_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "lgr100")
+STATE_FILE = os.path.join(STATE_DIR, "play.conf")
+APP_ID = "io.github.cerv4ntez.lgr100play"
+
+
+def read_last_dir():
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            for line in f:
+                key, _, value = line.partition("=")
+                if key.strip() == "last_dir" and os.path.isdir(value.strip()):
+                    return value.strip()
+    except OSError:
+        pass
+    return None
+
+
+def write_last_dir(path):
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(f"last_dir={path}\n")
+        os.replace(tmp, STATE_FILE)
+    except OSError:
+        pass
+
+
+def gui(message=None):
+    """Ask for a video file (or show message); returns the path or None."""
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, Gio, GLib, Gtk
+
+    result = {"path": None}
+    app = Adw.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+    def on_activate(app):
+        app.hold()
+        if message:
+            dialog = Gtk.AlertDialog(message="Can't play in the headset", detail=message, buttons=["Close"])
+            dialog.choose(None, None, lambda *_: app.release())
+            return
+
+        videos = Gtk.FileFilter(name="Videos")
+        videos.add_mime_type("video/*")
+        everything = Gtk.FileFilter(name="All files")
+        everything.add_pattern("*")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(videos)
+        filters.append(everything)
+
+        dialog = Gtk.FileDialog(title="Play a 3D video in the headset", filters=filters, default_filter=videos,
+                                accept_label="Play")
+        start = read_last_dir() or GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS)
+        if start:
+            dialog.set_initial_folder(Gio.File.new_for_path(start))
+
+        def done(dialog, res):
+            try:
+                f = dialog.open_finish(res)
+                result["path"] = f.get_path() if f else None
+            except GLib.Error:
+                pass  # cancelled
+            app.release()
+
+        dialog.open(None, None, done)
+
+    app.connect("activate", on_activate)
+    app.run([sys.argv[0]])
+    return result["path"]
+
+
+def main():
+    args = sys.argv[1:]
+    swap = "--swap" in args
+    files = [a for a in args if a != "--swap"]
+    if any(a.startswith("-") for a in files) or len(files) > 1:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+
+    player = shutil.which(PLAYER)
+    if not player:
+        gui(f"{PLAYER} is not installed. Install it from the AUR: xr-video-player-git")
+        return 1
+
+    path = files[0] if files else gui()
+    if not path:
+        return 0
+    if path.startswith("file://"):
+        from urllib.parse import unquote, urlparse
+
+        path = unquote(urlparse(path).path)
+    path = os.path.abspath(path)
+    if not os.path.isfile(path):
+        gui(f"{path} is not a file.")
+        return 1
+    write_last_dir(os.path.dirname(path))
+
+    argv = [player, "--flat"] + (["--right-left"] if swap else []) + ["--video", path]
+    print("lgr100-play:", " ".join(argv), flush=True)
+    os.execv(player, argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

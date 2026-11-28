@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=LG 360 VR Video
+Comment=Play a side-by-side 3D video in the LG 360 VR headset
+Exec=lgr100-play %f
+Icon=video-x-generic
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=VR;3D;SBS;side-by-side;headset;
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/ogg;video/x-m4v;video/mp2t;
+StartupNotify=false

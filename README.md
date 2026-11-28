@@ -38,6 +38,9 @@ Related repositories:
   override, so GNOME offers it for leasing instead of extending the
   desktop onto it), `lgr100-keepalive` and the systemd/udev integration.
   See its `README`.
+- `packaging/lgr100-tools`: desktop tools from `tools/` and
+  `gnome-extension/`: `lgr100-tune` and `lgr100-pattern` (alignment
+  tuning), `lgr100-play` (3D video) and the GNOME Shell extension.
 - `tools/`: development helpers.
   - `monado-direct.sh`, `monado-restart.sh`: run a Monado dev build in
     direct mode, hand the display over from the keepalive.
@@ -56,6 +59,7 @@ Related repositories:
     cd packaging/openhmd-lgr100 && makepkg -si
     cd ../monado-lgr100 && makepkg -si
     cd ../lgr100-nondesktop && makepkg -si
+    cd ../lgr100-tools && makepkg -si
     systemctl --user daemon-reload
     systemctl --user enable --now lgr100-keepalive.service monado.socket
 
@@ -98,12 +102,8 @@ its normal clock; it doesn't need to be forced to full speed.
 ## Alignment tuning
 
 If the two eyes' pictures don't line up (things look doubled, or the eyes
-strain), tune them with `tools/lgr100-tune` while wearing the headset.
-Build the test picture app first:
-
-    cd tools
-    cc -O2 -o lgr100-pattern lgr100-pattern.c -lopenxr_loader -lvulkan -lm
-    ./lgr100-tune
+strain), tune them with `lgr100-tune` ("LG 360 VR Alignment" in the app
+list, from lgr100-tools) while wearing the headset.
 
 The window (GTK 4 and libadwaita, `python-gobject`) sets each eye's
 picture position and tilt, the eye distance, the lens distance and the lens
@@ -125,10 +125,24 @@ apps see them live. Delete the file to go back to the defaults.
 
     xr-video-player --flat --video movie.mkv
 
+`lgr100-play [--swap] [file]` does the same and asks for the file if none
+is given; it is also in the file manager's "Open With" list for videos as
+"LG 360 VR Video".
+
 With its window focused: arrow keys seek, Space pauses, W puts the screen
 in front of you again, Q/E change its size. Add `--right-left` if the
 halves are in the wrong eyes (depth looks inside out). It renders with
 OpenGL on the discrete GPU, which works through the cross-GPU path above.
+
+## GNOME Shell extension
+
+lgr100-tools installs a top bar extension: a headset icon, dimmed while
+the headset isn't connected (or has no video link) and highlighted while
+Monado runs. Its menu shows the state and the running VR apps, and starts
+"Play 3D video…" and "Alignment tuning". After installing, log out and
+back in, then enable it:
+
+    gnome-extensions enable lgr100@cerv4ntez.github.io
 
 ## Known issues
 

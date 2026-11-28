@@ -1,0 +1,7 @@
+{
+  "uuid": "lgr100@cerv4ntez.github.io",
+  "name": "LG 360 VR",
+  "description": "Shows whether the LG 360 VR (R100) headset is connected and in use under Monado, starts the alignment tuning tool and plays side-by-side 3D videos in it.",
+  "shell-version": ["48", "49", "50", "51"],
+  "url": "https://github.com/Cerv4ntez/lgr100-linux"
+}

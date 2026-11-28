@@ -1,0 +1,16 @@
+.lgr100-absent {
+    opacity: 0.45;
+}
+
+.lgr100-in-use {
+    color: -st-accent-color;
+}
+
+.lgr100-title {
+    font-weight: bold;
+}
+
+.lgr100-detail {
+    font-size: 90%;
+    opacity: 0.75;
+}

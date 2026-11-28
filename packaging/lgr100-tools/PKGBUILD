@@ -1,0 +1,33 @@
+# Desktop tools for the LG 360 VR (R100): alignment tuning, 3D video helper
+# and a GNOME Shell extension. Built from this repository's tools/ and
+# gnome-extension/ directories.
+
+pkgname=lgr100-tools
+pkgver=1
+pkgrel=1
+pkgdesc='LG 360 VR (R100) desktop tools: alignment tuning, 3D video helper, GNOME Shell extension'
+arch=('x86_64')
+license=('BSL-1.0')
+depends=('monado-lgr100' 'openxr' 'vulkan-icd-loader' 'python' 'python-gobject' 'gtk4' 'libadwaita')
+makedepends=('gcc' 'vulkan-headers')
+optdepends=('xr-video-player-git: playing 3D videos (lgr100-play)'
+            'gnome-shell: top bar extension')
+
+_repo="$startdir/../.."
+_ext=lgr100@cerv4ntez.github.io
+
+build() {
+    cc $CFLAGS $LDFLAGS -o lgr100-pattern "$_repo/tools/lgr100-pattern.c" -lopenxr_loader -lvulkan -lm
+}
+
+package() {
+    install -Dm755 lgr100-pattern "$pkgdir/usr/bin/lgr100-pattern"
+    install -Dm755 "$_repo/tools/lgr100-tune" "$pkgdir/usr/bin/lgr100-tune"
+    install -Dm755 "$_repo/tools/lgr100-play" "$pkgdir/usr/bin/lgr100-play"
+    install -Dm644 -t "$pkgdir/usr/share/applications" \
+        "$_repo/tools/io.github.cerv4ntez.lgr100tune.desktop" \
+        "$_repo/tools/io.github.cerv4ntez.lgr100play.desktop"
+    local ext="$pkgdir/usr/share/gnome-shell/extensions/$_ext"
+    install -Dm644 -t "$ext" "$_repo/gnome-extension/$_ext"/{metadata.json,extension.js,stylesheet.css}
+    install -Dm644 -t "$ext/icons" "$_repo/gnome-extension/$_ext/icons/lgr100-headset-symbolic.svg"
+}

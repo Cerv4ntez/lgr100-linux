@@ -6,6 +6,7 @@
 !/LICENSE
 !/packaging/
 !/tools/
+!/gnome-extension/
 
 # Build output
 *.pkg.tar.zst
