@@ -154,6 +154,9 @@ back in, then enable it:
 - After a full power loss of the USB-C port the display link may only come
   back after unplugging and replugging the headset (with the keepalive
   running).
+- Logging out stops the video to the headset, and it gives up on the
+  display after a few seconds. After logging back in, replug the headset
+  (lgr100-keepalive runs again by then).
 
 ## Licence
 
